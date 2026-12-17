@@ -66,8 +66,9 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 - **The `renovate-review/rerun` label and the stale-caller rebase path** are specified in
   `README.md` § Forcing a fresh review and § Out-of-date caller workflow; read them before
   changing either. The review action can also refuse to start on a head whose workflow copy
-  matches `main`; when the action succeeds without an execution file, the status is a failure
-  reading "did not start".
+  matches `main`: the action then succeeds without an execution file, and the status step
+  fails the PR with "did not start" unless a verdict already exists or the run was a forced
+  re-review.
 
 ### The "zensical docs standard" + drift check
 
