@@ -26,7 +26,7 @@ caller repo: .github/workflows/{lint,docs,docs-standard-check,renovate-review}.y
 
 - Callers **SHA-pin** the reusable with a trailing `# v1` comment (Renovate bumps both SHA and comment when the `v1` tag moves). Tag-pins fail the drift check.
 - **Self-CI:** `lint-self.yml` runs `super-linter.yml` against this repository; `meta-actionlint.yml` actionlints the workflows. Both must stay green.
-- **Versioning:** `release-v1.yml` moves the `v1` tag — never do it by hand (invariant 7). Pinning policy: `README.md` § Pinning and versions.
+- **Versioning:** `release-v1.yml` moves the `v1` tag — never do it by hand (invariant 7). Breaking changes ship as `v2` (`README.md` § Pinning and versions).
 
 ### super-linter.yml (the most-used reusable)
 
@@ -66,7 +66,8 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 - **The `renovate-review/rerun` label and the stale-caller rebase path** are specified in
   `README.md` § Forcing a fresh review and § Out-of-date caller workflow; read them before
   changing either. The review action can also refuse to start on a head whose workflow copy
-  matches `main`; a run that exits without an execution file reports "did not start".
+  matches `main`; when the action succeeds without an execution file, the status is a failure
+  reading "did not start".
 
 ### The "zensical docs standard" + drift check
 
