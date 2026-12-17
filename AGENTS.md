@@ -1,7 +1,5 @@
 # AGENTS.md
 
-This file provides guidance to AI coding agents when working with code in this repository.
-
 ## What this repository is
 
 Central **reusable GitHub Actions workflows + a "zensical docs standard"** shared across ~18 repos in the `LukeEvansTech` and `codelooks-com` orgs. Nothing here runs on a server — repos consume it two ways:
@@ -28,7 +26,7 @@ caller repo: .github/workflows/{lint,docs,docs-standard-check,renovate-review}.y
 
 - Callers **SHA-pin** the reusable with a trailing `# v1` comment (Renovate bumps both SHA and comment when the `v1` tag moves). Tag-pins fail the drift check.
 - **Self-CI:** `lint-self.yml` runs `super-linter.yml` against this repository; `meta-actionlint.yml` actionlints the workflows. Both must stay green.
-- **Versioning:** callers pin `@v1` (major). Non-breaking changes propagate automatically; breaking changes ship as `@v2` and require explicit caller bumps. `release-v1.yml` moves the tag — never do it by hand (invariant 7).
+- **Versioning:** `release-v1.yml` moves the `v1` tag — never do it by hand (invariant 7). Pinning policy: `README.md` § Pinning and versions.
 
 ### super-linter.yml (the most-used reusable)
 
@@ -47,11 +45,11 @@ caller repo: .github/workflows/{lint,docs,docs-standard-check,renovate-review}.y
 
 ### renovate-review.yml (Claude reviews Renovate PRs)
 
-Gates Renovate auto-merge on a `claude/renovate-review` commit status. Extracted 2026-08-21 from four hand-maintained ~700-line copies (talos-cluster, nut-apps, seedbox-apps, truenas-apps) that drifted apart twice in three weeks — 403 org-policy handling, then 429 usage-limit handling — each time leaving repos silently passing Renovate PRs through **unreviewed**.
+Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 
 - Owns the mechanism AND the generic two-thirds of the review prompt. Callers pass `blast-regex` + `forbidden-commands` and keep a `.github/renovate-review-context.md`; everything else is here.
 - **The context file is read from the PR's BASE commit**, not the checked-out head. It is part of the reviewer's instructions, so reading it from the head would let a PR rewrite the rules it is about to be judged by. Consequence: edits to a context file only take effect once merged.
-- **Fail-closed vs fail-open is the whole design.** Dead token (401), org-policy denial (403 `permission_error`), and usage-limit (429, at pre-flight _or_ mid-review via the action's `api_error_status`) all BLOCK. Only genuinely transient errors pass through, so a blip can't wedge auto-merge. Every regression in this workflow's history has been a case that was wrongly on the fail-open path.
+- **Fail-closed vs fail-open is the whole design.** Every regression in this workflow's history has been a case that was wrongly on the fail-open path. Which errors block and which pass: `README.md` § Failure modes; read it before touching error handling.
 - **`scripts/report-claude-usage.sh`** writes the sticky usage comment and the hidden diff
   fingerprint that lets the next run skip a redundant (paid) review. It must NOT store a
   fingerprint for a run that errored — an API-error result still has a result record, and
@@ -65,16 +63,10 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status. Extracted
   when an earlier review covered the same versions (only a rebase or a digest re-pin of the
   same tag since) it re-submits that verdict, a digest-only change under an unchanged tag with
   no earlier review is approved, and anything else gets a full review.
-- **`renovate-review/rerun` label** (input `rerun-label`) forces a fresh review past the
-  fingerprint and the pre-check, and is removed once a review has been attempted. Callers must
-  trigger on `labeled`; the template's job `if:` and concurrency group ignore every other label.
-- **A stale caller workflow is rebased, not reviewed.** claude-code-action refuses to run when
-  the caller workflow differs from the default branch. If the PR's copy equals the merge-base
-  copy but not the base tip, the run ticks Renovate's rebase box and posts `pending` — but only
-  when every commit on the branch is Renovate's (merges must be clean merges of the base) and
-  the head has not moved; otherwise it reviews as before. Note 2026-09-06: a validation refusal
-  was seen on a head whose copy matched `main`, so drift is not its only trigger; a run whose
-  action exits without an execution file now says "did not start" in the status.
+- **The `renovate-review/rerun` label and the stale-caller rebase path** are specified in
+  `README.md` § Forcing a fresh review and § Out-of-date caller workflow; read them before
+  changing either. The review action can also refuse to start on a head whose workflow copy
+  matches `main`; a run that exits without an execution file reports "did not start".
 
 ### The "zensical docs standard" + drift check
 
@@ -93,7 +85,7 @@ Per-repo linter rule overrides go in the caller's `.github/linters/`; markdownli
 No task runner, no `requirements.txt`. Scripts are Python 3 stdlib + the authenticated `gh` CLI.
 
 ```bash
-# Run the drift-check unit tests (15 tests over tests/fixtures/zensical/{good,bad-*})
+# Run the drift-check unit tests (fixtures: tests/fixtures/zensical/{good,bad-*})
 python3 -m pytest scripts/test_zensical_drift.py -q
 python3 -m pytest scripts/test_zensical_drift.py -q -k markdownlint   # single test
 
@@ -141,17 +133,11 @@ python3 scripts/sync_markdownlint.py
    `templates/.markdownlint.yml` is compared at the pinned SHA). A documentation
    commit therefore leaves the tag behind on purpose, and it is still byte-identical
    to `main` for every caller. **Add a path there if a new reusable starts reading one
-   at `job.workflow_sha`**, or `v1` can go stale in a way that matters again. Stale is
-   not merely unnoticed: Renovate resolves each caller's `# v1` comment and rewrites
-   pins BACKWARDS onto the tag — on 2026-08-20 that re-pinned a caller onto a tree
-   without `renovate-review.yml`, which failed at startup, posted no commit status,
-   and silently blocked every pull request in that repository behind its required
-   check.
+   at `job.workflow_sha`**, or `v1` goes stale and Renovate rewrites caller pins
+   backwards onto it (`README.md` § Why it exists).
 
 8. **Caller pins are stamped from the `v1` tag, not `main` HEAD.**
-   `scripts/lib.sh` always resolved the tag; `rollout_zensical_standard.py` used to
-   stamp `main` while writing a `# v1` comment beside it, which is how a caller came
-   to be pinned ahead of the tag in the first place. Both now resolve `v1`.
+   `scripts/lib.sh` and `rollout_zensical_standard.py` both resolve `v1`.
 
 ## Where to look
 
