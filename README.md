@@ -180,6 +180,17 @@ missing or empty context file fails the review closed.
 
 Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty regular expression — an empty one would match every PR title, so the job fails loudly rather than silently mis-tiering every bump.
 
+### What the reviewer can run
+
+The reviewer reads the checkout, uses web search and web fetch, and has a fixed set of commands:
+`gh pr view`, `gh pr diff`, `gh pr review`, `gh issue view`, `gh release view`, `gh release list`,
+`gh repo view` and [`scripts/review-lookup.sh`](scripts/review-lookup.sh). The helper covers release
+notes over a version range, upstream files and commits, upstream issue search, and this
+repository's history; run it without arguments for the list. The run log shows a summary of the
+session, and the findings are in the pull request review.
+
+A context file cannot add a command to this list.
+
 ### Forcing a fresh review
 
 The review reuses its last verdict while the PR diff is unchanged, so a fix that lands on the

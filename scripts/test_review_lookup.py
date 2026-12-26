@@ -1,0 +1,191 @@
+"""Tests for review-lookup.sh.
+
+`gh` is replaced by a stub that records its arguments, so nothing here touches
+the network. The history lookups run real Git in a throwaway repository.
+"""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).with_name("review-lookup.sh")
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+
+
+def _release(tag, prerelease=False):
+    return {
+        "tag_name": tag,
+        "published_at": "2026-01-01T00:00:00Z",
+        "prerelease": prerelease,
+        "html_url": f"https://example.invalid/{tag}",
+        "body": f"notes for {tag}",
+    }
+
+
+RELEASES = [_release(tag) for tag in ("v1.3.0", "v1.2.0", "v1.1.0", "v1.0.0")]
+
+
+@pytest.fixture(name="lookup")
+def _lookup(tmp_path):
+    """Return a runner giving (completed process, recorded `gh` arguments)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls"
+    response = tmp_path / "response"
+    response.write_text(json.dumps(RELEASES), encoding="utf-8")
+    stub = bin_dir / "gh"
+    stub.write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >>"$GH_CALLS"\ncat "$GH_RESPONSE"\n',
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_CALLS": str(calls),
+        "GH_RESPONSE": str(response),
+        "GITHUB_REPOSITORY": "octo/demo",
+    }
+
+    def run(*args, cwd=tmp_path):
+        result = subprocess.run(
+            ["bash", str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=cwd,
+        )
+        recorded = calls.read_text(encoding="utf-8") if calls.exists() else ""
+        return result, recorded.splitlines()
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "args, endpoint",
+    [
+        (["pr-reviews", "12"], "repos/octo/demo/pulls/12/reviews"),
+        (
+            ["pr-changes", SHA_A, SHA_B],
+            f"repos/octo/demo/compare/{SHA_A}...{SHA_B}",
+        ),
+        (
+            ["releases", "org/app", "v1.0.0", "v1.3.0"],
+            "repos/org/app/releases?per_page=100",
+        ),
+        (
+            ["commits", "org/app", "chart/v1", "v2+build"],
+            "repos/org/app/compare/chart%2Fv1...v2%2Bbuild",
+        ),
+        (["list", "org/app", "v1"], "repos/org/app/contents/"),
+        (["list", "org/app", "v1", "docs"], "repos/org/app/contents/docs"),
+        (["file", "org/app", "v1", "a/B.md"], "repos/org/app/contents/a/B.md"),
+        (["issues", "org/app", "v1.2.0"], "search/issues"),
+    ],
+)
+def test_each_api_lookup_is_one_fixed_get(lookup, args, endpoint):
+    result, calls = lookup(*args)
+    assert result.returncode == 0, result.stderr
+    assert calls[:3] == ["api", "--method", "GET"]
+    assert endpoint in calls
+    assert calls.count("api") == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [],
+        ["unknown"],
+        ["pr-reviews"],
+        ["pr-reviews", "12", "extra"],
+        ["pr-reviews", "12/files"],
+        ["pr-changes", "main", SHA_B],
+        ["releases", "org/app", "v1.0.0"],
+        ["releases", "org", "v1.0.0", "v1.1.0"],
+        ["releases", "org/..", "v1.0.0", "v1.1.0"],
+        ["releases", "org/app/extra", "v1.0.0", "v1.1.0"],
+        ["releases", "https://example.invalid/org/app", "v1", "v2"],
+        ["commits", "org/app", "--input", "v2"],
+        ["commits", "org/app", "v1", "v2?page=2"],
+        ["list", "org/app", "v1", "../other"],
+        ["file", "org/app", "v1", "docs/../../other"],
+        ["file", "org/app", "v1", "-X"],
+        ["file", "org/app", "v1\nv2", "README.md"],
+        ["issues", "org/app", "two words"],
+        ["issues", "org/app", "repo:other/app"],
+        ["history", "--all"],
+        ["show", "HEAD"],
+        ["show", "--stat"],
+        ["tags", "--all"],
+    ],
+)
+def test_anything_but_the_expected_arguments_is_refused(lookup, args):
+    result, calls = lookup(*args)
+    assert result.returncode == 2
+    assert not calls
+
+
+def test_releases_stop_before_the_old_version(lookup):
+    result, _ = lookup("releases", "org/app", "v1.1.0", "v1.3.0")
+    assert "notes for v1.3.0" in result.stdout
+    assert "notes for v1.2.0" in result.stdout
+    assert "notes for v1.1.0" not in result.stdout
+
+
+def test_releases_name_the_known_tags_when_the_new_one_is_missing(lookup):
+    result, _ = lookup("releases", "org/app", "v1.1.0", "1.3.0")
+    assert result.returncode == 0
+    assert "No release tagged 1.3.0" in result.stdout
+    assert "v1.3.0, v1.2.0" in result.stdout
+
+
+def test_releases_still_show_the_new_one_when_the_old_is_missing(lookup):
+    result, _ = lookup("releases", "org/app", "v0.1.0", "v1.2.0")
+    assert "No release tagged v0.1.0" in result.stdout
+    assert "notes for v1.2.0" in result.stdout
+    assert "notes for v1.3.0" not in result.stdout
+
+
+def test_history_show_and_tags_read_the_checkout(lookup, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    (repo / "app.txt").write_text("v2\n", encoding="utf-8")
+    git("add", "app.txt")
+    git("commit", "-q", "-m", "feat: update Traefik to v2")
+    git("commit", "-q", "--allow-empty", "-m", "docs: unrelated")
+    git("tag", "v2")
+    head = git("rev-parse", "HEAD~1")
+
+    history, _ = lookup("history", "traefik", cwd=repo)
+    assert "update Traefik to v2" in history.stdout
+    assert "unrelated" not in history.stdout
+
+    show, _ = lookup("show", head, cwd=repo)
+    assert "+v2" in show.stdout
+
+    tags, _ = lookup("tags", cwd=repo)
+    assert tags.stdout.split() == ["v2"]
