@@ -15,17 +15,33 @@ on:
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
+# Read-only by default; only the publishing job below grants more.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
+  # Pushes to main and manual runs: build, then deploy to GitHub Pages.
   docs:
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     uses: LukeEvansTech/shared-workflows/.github/workflows/zensical.yml@<SHA> # v1
+    # scripts/rollout_zensical_standard.py rewrites this exact block to
+    # `publish: false` for build-only repos.
     with:
       publish: ${{ github.event_name != 'pull_request' }}
+
+  # Pull requests: build only, with a read-only token.
+  docs-pr:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: LukeEvansTech/shared-workflows/.github/workflows/zensical.yml@<SHA> # v1
+    with:
+      publish: false
