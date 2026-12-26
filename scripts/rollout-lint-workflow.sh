@@ -123,6 +123,42 @@ classify_bespoke_name() {
 	esac
 }
 
+# Echo the first path this script reads or writes in a clone that is a symbolic
+# link, relative to the clone. Exit 0 if there is one; 1 otherwise.
+# Checks the files on disk and the Git index: a clone made with
+# core.symlinks=false holds a link as a plain text file, and only the index
+# still says what it is.
+find_symlinked_path() {
+	local repo_dir="$1"
+	local path entry
+	for path in .github .github/workflows .github/workflows/lint.yml \
+		.github/linters .github/linters/.jscpd.json; do
+		if [[ -L "$repo_dir/$path" ]]; then
+			echo "$path"
+			return 0
+		fi
+	done
+	# Every workflow file: the detection helpers in lib.sh read them all, and a
+	# renamed lint.yml gets one of these names.
+	while IFS= read -r -d '' path; do
+		echo "${path#"$repo_dir"/}"
+		return 0
+	done < <(find "$repo_dir/.github/workflows" -maxdepth 1 -type l \
+		\( -iname '*.yml' -o -iname '*.yaml' \) -print0 2>/dev/null)
+	while IFS= read -r -d '' entry; do
+		[[ "$entry" == "120000 "* ]] || continue
+		path="${entry#*$'\t'}"
+		case "${path,,}" in
+		.github/workflows/*/*) ;;
+		.github | .github/workflows | .github/workflows/*.yml | .github/workflows/*.yaml | .github/linters | .github/linters/.jscpd.json)
+			echo "$path"
+			return 0
+			;;
+		esac
+	done < <(git -C "$repo_dir" ls-files --stage -z)
+	return 1
+}
+
 echo "Listing repos for $OWNER..."
 mapfile -t REPOS < <(gh repo list "$OWNER" --limit 200 \
 	--json name,isArchived,isFork,defaultBranchRef,primaryLanguage \
@@ -164,14 +200,15 @@ for line in "${REPOS[@]}"; do
 	repo_dir="$BASE_DIR/$name"
 	echo "--- $name (default branch: $default_branch, primary: ${primary_lang:-none})"
 
-	# Clone if missing
+	# Clone if missing. Symbolic links are turned off, so Git writes a link in the
+	# repository as a small text file. The setting stays in the new clone.
 	if [[ ! -d "$repo_dir" ]]; then
 		if [[ "$DRY_RUN" -eq 1 ]]; then
 			echo "  [dry-run] would clone $OWNER/$name to $repo_dir"
 			ONBOARDED+=("$name (dry-run, would clone)")
 			continue
 		fi
-		if ! gh repo clone "$OWNER/$name" "$repo_dir" -- --quiet; then
+		if ! gh repo clone "$OWNER/$name" "$repo_dir" -- --quiet -c core.symlinks=false; then
 			ERRORS+=("$name (clone failed)")
 			continue
 		fi
@@ -191,6 +228,14 @@ for line in "${REPOS[@]}"; do
 			sync_rc=0
 			continue
 		fi
+	fi
+
+	# Stop before the first read of the repository's files if one of the paths
+	# used below is a symbolic link. This also covers clones that already existed.
+	if link_path=$(find_symlinked_path "$repo_dir"); then
+		echo "  ERROR: $link_path is a symbolic link — manual review required"
+		NEEDS_REVIEW+=("$name :: $link_path is a symbolic link — manual review")
+		continue
 	fi
 
 	# Already onboarded?
@@ -239,6 +284,12 @@ for line in "${REPOS[@]}"; do
 			git reset --hard "origin/$default_branch" --quiet
 		else
 			git checkout -b chore/add-super-linter --quiet
+		fi
+
+		# The checkout above can change the files, so check them again
+		if link_path=$(find_symlinked_path "$repo_dir"); then
+			echo "  ERROR: $link_path is a symbolic link — manual review required"
+			exit 99
 		fi
 
 		mkdir -p .github/workflows
@@ -324,7 +375,11 @@ for line in "${REPOS[@]}"; do
 	rc=${rc:-0}
 
 	if [[ $rc -eq 99 ]]; then
-		NEEDS_REVIEW+=("$name :: lint.yml has deploy steps — manual review")
+		if link_path=$(find_symlinked_path "$repo_dir"); then
+			NEEDS_REVIEW+=("$name :: $link_path is a symbolic link — manual review")
+		else
+			NEEDS_REVIEW+=("$name :: lint.yml has deploy steps — manual review")
+		fi
 		rc=0
 		continue
 	fi
