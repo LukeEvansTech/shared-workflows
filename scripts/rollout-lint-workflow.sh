@@ -73,6 +73,9 @@ if [[ -z "$OWNER" || -z "$BASE_DIR" ]]; then
 fi
 
 mkdir -p "$BASE_DIR"
+# Keep trailing newlines in the directory name through command substitution.
+BASE_DIR=$(CDPATH='' cd -P -- "$BASE_DIR" && printf '%s.' "$PWD")
+BASE_DIR=${BASE_DIR%.}
 
 ONBOARDED=()
 SKIPPED_ARCHIVED=()
@@ -124,7 +127,7 @@ classify_bespoke_name() {
 }
 
 # Echo the first path this script reads or writes in a clone that is a symbolic
-# link, relative to the clone. Exit 0 if there is one; 1 otherwise.
+# link, relative to the clone. Return 0 for a link, 1 for clean, 2 for an incomplete scan.
 # Checks the files on disk and the Git index: a clone made with
 # core.symlinks=false holds a link as a plain text file, and only the index
 # still says what it is.
@@ -140,12 +143,22 @@ find_symlinked_path() {
 	done
 	# Every workflow file: the detection helpers in lib.sh read them all, and a
 	# renamed lint.yml gets one of these names.
-	while IFS= read -r -d '' path; do
-		echo "${path#"$repo_dir"/}"
-		return 0
-	done < <(find "$repo_dir/.github/workflows" -maxdepth 1 -type l \
-		\( -iname '*.yml' -o -iname '*.yaml' \) -print0 2>/dev/null)
+	# A final empty entry marks successful completion of each NUL-delimited scan.
+	if [[ -d "$repo_dir/.github" && ! -x "$repo_dir/.github" ]]; then
+		return 2
+	fi
+	if [[ -e "$repo_dir/.github/workflows" ]]; then
+		if ! IFS= read -r -d '' path < <(find "$repo_dir/.github/workflows" -maxdepth 1 -type l \
+			\( -iname '*.yml' -o -iname '*.yaml' \) -print0 2>/dev/null && printf '\0'); then
+			return 2
+		fi
+		if [[ -n "$path" ]]; then
+			echo "${path#"$repo_dir"/}"
+			return 0
+		fi
+	fi
 	while IFS= read -r -d '' entry; do
+		[[ -n "$entry" ]] || return 1
 		[[ "$entry" == "120000 "* ]] || continue
 		path="${entry#*$'\t'}"
 		case "${path,,}" in
@@ -155,8 +168,8 @@ find_symlinked_path() {
 			return 0
 			;;
 		esac
-	done < <(git -C "$repo_dir" ls-files --stage -z)
-	return 1
+	done < <(git -C "$repo_dir" ls-files --stage -z 2>/dev/null && printf '\0')
+	return 2
 }
 
 echo "Listing repos for $OWNER..."
@@ -236,6 +249,9 @@ for line in "${REPOS[@]}"; do
 		echo "  ERROR: $link_path is a symbolic link — manual review required"
 		NEEDS_REVIEW+=("$name :: $link_path is a symbolic link — manual review")
 		continue
+	elif [[ $? -ne 1 ]]; then
+		NEEDS_REVIEW+=("$name :: incomplete link scan — manual review")
+		continue
 	fi
 
 	# Already onboarded?
@@ -290,6 +306,9 @@ for line in "${REPOS[@]}"; do
 		if link_path=$(find_symlinked_path "$repo_dir"); then
 			echo "  ERROR: $link_path is a symbolic link — manual review required"
 			exit 99
+		elif [[ $? -ne 1 ]]; then
+			echo "  ERROR: incomplete link scan — manual review required"
+			exit 98
 		fi
 
 		mkdir -p .github/workflows
@@ -374,9 +393,16 @@ for line in "${REPOS[@]}"; do
 	) || rc=$?
 	rc=${rc:-0}
 
+	if [[ $rc -eq 98 ]]; then
+		NEEDS_REVIEW+=("$name :: incomplete link scan — manual review")
+		rc=0
+		continue
+	fi
 	if [[ $rc -eq 99 ]]; then
 		if link_path=$(find_symlinked_path "$repo_dir"); then
 			NEEDS_REVIEW+=("$name :: $link_path is a symbolic link — manual review")
+		elif [[ $? -ne 1 ]]; then
+			NEEDS_REVIEW+=("$name :: incomplete link scan — manual review")
 		else
 			NEEDS_REVIEW+=("$name :: lint.yml has deploy steps — manual review")
 		fi
