@@ -76,11 +76,8 @@ on:
         default: claude-opus-5
       max-turns:
         description: >-
-          Turn ceiling for the reviewer. A ceiling, not a target — it costs
-          nothing when a review finishes early, and the prompt still aims at
-          12-18 turns. Full-depth reviews have broken 25 (2026-07-31) and 35
-          (a 50-turn Opus review, 2026-08-10); overrunning it AFTER the verdict
-          is posted still fails the action, which trains you to ignore red runs.
+          Turn ceiling for the reviewer. Reaching it may fail the action.
+          A posted verdict still counts. Without one the check blocks.
         type: number
         default: 60
       ungated-labels:
@@ -116,9 +113,8 @@ on:
         default: ubuntu-latest
       timeout-minutes:
         description: >-
-          Job timeout. Opus full-depth reviews run long; a job timeout
-          mid-review hits the fail-open path (PR passes unreviewed), so don't
-          trim this without also tightening the status step.
+          Job timeout. An interrupted review leaves the check pending
+          or failed until another run completes.
         type: number
         default: 30
     secrets:
@@ -141,6 +137,25 @@ jobs:
       pull-requests: write
       statuses: write
       id-token: write
+    env:
+      # Select the newest trusted verdict across pages before testing its identity.
+      # A rebase may dismiss it. Only the verdict line can recover that state.
+      REVIEW_QUERY: |
+        [(add // [])[] | select(.user.login == "claude[bot]" or .user.login == "github-actions[bot]")
+          | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED" or .state=="DISMISSED")]
+        | last | select(. != null)
+        | select((.id | type == "number") and (.id | tostring | test("^[1-9][0-9]*$")))
+        | select(.commit_id | test("^[a-f0-9]{40}$"))
+        | select(if env.SKIP == "true"
+                 then (.id | tostring) == env.CACHE_ID and .commit_id == env.CACHE_COMMIT
+                 else .commit_id == env.SHA and (.submitted_at // "") >= env.STARTED end)
+        | (if .state != "DISMISSED" then .state
+           else ((.body // "") | capture("Verdict\\*\\*:[ \t]*(?<v>[^\n]*)")? | .v
+             | if test("Changes required") then "CHANGES_REQUESTED:dismissed"
+               elif test("Safe to merge") then "APPROVED:dismissed"
+               else empty end)
+           end) as $verdict
+        | [$verdict, .id, .commit_id] | @tsv
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,6 +202,23 @@ jobs:
             echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
           echo "author=$PR_AUTHOR labels=$labels -> is_renovate=$is_renovate gated=$gated rerun=$rerun"
+
+      - name: Mark gated review pending
+        id: opening
+        if: steps.gate.outputs.gated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          pending=$(gh api -X POST "repos/$REPO/statuses/$SHA" \
+            -f state=pending \
+            -f context=claude/renovate-review \
+            -f description="Review in progress" \
+            -f target_url="$RUN_URL" --jq .id)
+          [[ "$pending" =~ ^[1-9][0-9]*$ ]] || exit 1
+          echo "id=$pending" >> "$GITHUB_OUTPUT"
 
       - name: Check caller workflow is current
         id: wfdrift
@@ -316,26 +348,6 @@ jobs:
             echo "workflow=$wf"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Mark forced re-review pending
-        # The label asks to replace the verdict the status currently carries,
-        # often a success. Withdraw it for the length of the review so nothing
-        # merges on it in the meantime; the status step below replaces this.
-        if: >-
-          steps.gate.outputs.gated == 'true'
-          && steps.gate.outputs.rerun == 'true'
-          && steps.wfdrift.outputs.stale != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.event.pull_request.head.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          gh api -X POST "repos/$REPO/statuses/$SHA" \
-            -f state=pending \
-            -f context=claude/renovate-review \
-            -f description="Forced re-review in progress (rerun label)" \
-            -f target_url="$RUN_URL" >/dev/null
-
       - name: Extract protected-infra blast list
         id: blast
         if: steps.gate.outputs.gated == 'true' && steps.wfdrift.outputs.stale != 'true' && inputs.blast-from-renovaterc
@@ -452,110 +464,59 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           USAGE_MARKER: "<!-- claude-renovate-usage -->"
           RERUN: ${{ steps.gate.outputs.rerun }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -uo pipefail
-          # NOTE: GitHub runs run-steps with `bash -e` (errexit), and `set -uo
-          # pipefail` does NOT disable it. So every fallible command below needs an
-          # explicit `|| true`, or the step dies. In particular `grep` exits 1 when
-          # there's no stored fingerprint yet (first review of a PR) - that is the
-          # expected path, not an error.
-          #
-          # Renovate rebases its branches onto fresh main constantly without
-          # changing the actual version bump. When the effective PR diff is
-          # byte-identical to the last reviewed diff, skip the (paid) Claude step
-          # entirely and let the status step re-post the prior verdict. This is a
-          # PRE-LLM gate: the prompt has its own "skip redundant re-reviews" check,
-          # but that one still spins Claude up and burns turns to decide to skip.
-          #
-          # `gh pr diff` must be checked on its OWN exit status, not piped straight
-          # into sha256sum: sha256sum happily hashes whatever (possibly empty)
-          # stdout a failed `gh` produced, so a failure would silently mint a
-          # normal-looking 64-hex fingerprint instead of signalling "no diff". Two
-          # independent `gh pr diff` failures at different times (empty stdin always
-          # hashes to the same constant) could then match each other and skip a
-          # review the changed diff never actually got. Using an `if` as the guard
-          # is safe under this step's errexit (`bash -e`): a command tested as an
-          # `if` condition doesn't trigger it.
-          if diff_output=$(gh pr diff "$PR" 2>/dev/null); then
-            fingerprint=$(printf '%s' "$diff_output" | sha256sum | cut -d' ' -f1)
-          else
-            # Sentinel, not a real hash: never matches a stored 64-hex fingerprint,
-            # so a failed fetch can neither trigger a false skip nor itself get
-            # cached as if the diff were known.
-            fingerprint="none"
+          set -euo pipefail
+          # Hash the event's exact pair of commits. An empty or failed diff
+          # still allows review, but cannot supply a cache key.
+          fingerprint=none
+          if git diff --no-ext-diff --no-textconv --binary "$BASE...$SHA" -- > "$RUNNER_TEMP/review.diff" \
+            && [[ -s "$RUNNER_TEMP/review.diff" ]]; then
+            fingerprint=$(sha256sum < "$RUNNER_TEMP/review.diff" | cut -d' ' -f1)
           fi
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
-          # Stored fingerprint lives in a hidden marker inside the sticky usage
-          # comment, written by report-claude-usage.sh only when a real review ran.
-          # grep exits 1 on no match (first run) -> guard with || true.
-          # --slurp is required: --paginate alone runs a filter once PER PAGE, so
-          # `last` would only ever see the last matching comment on whichever
-          # page happened to be fetched, not the true latest across the whole
-          # PR, once comments exceed one page (default 30 per page). --slurp
-          # wraps all pages into an outer array; `add[]` flattens that back
-          # into a single stream of comments before filtering. The filter has
-          # to run in a standalone jq: gh refuses `--slurp` together with its
-          # own `--jq` ("the --slurp option is not supported with --jq"), and
-          # that refusal was being swallowed by the `|| true` below, leaving
-          # every fingerprint lookup empty. `add // []` guards the no-pages
-          # case, where the outer array is empty and `add` yields null.
-          stored=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --slurp 2>/dev/null \
-            | jq -r --arg marker "$USAGE_MARKER" \
-                '[(add // [])[] | select(.user.login=="github-actions[bot]" and (.body|contains($marker)))] | last | .body // ""' \
-                2>/dev/null | grep -oE 'fingerprint:[0-9a-f]{64}' | head -1 | cut -d: -f2 || true)
-
-          # A prior verdict must exist for the skip to be safe — the status step
-          # re-derives success/failure from it.
-          #
-          # DISMISSED reviews must count here. The baseline-main-protection ruleset
-          # sets dismiss_stale_reviews_on_push:true, so every Renovate push to the
-          # branch erases the APPROVED/CHANGES_REQUESTED state of Claude's earlier
-          # review. The body survives and still carries the "**Verdict**:" line, so
-          # re-derive the verdict from that.
-          #
-          # Without this the gate could never see a prior verdict after a rebase:
-          # skip stayed false, Claude spun up, found its own prior review for an
-          # unchanged diff and — per the prompt's "skip redundant re-reviews" rule —
-          # deliberately posted nothing. The status step then failed the PR with
-          # "Claude finished without posting a verdict". That is a permanent
-          # deadlock: the diff never changes again, so no future run can escape it.
-          # (Observed on 7 PRs across nut-apps/talos-cluster; note the ruleset sets
-          # required_approving_review_count:0, so the dismissal gates nothing — its
-          # only effect was to break this cache.)
-          #
-          # Parsing is scoped to the verdict LINE and tests "Changes required"
-          # before "Safe to merge", so it fails closed: a dismissed change-request
-          # still blocks, an unparsable body yields "" and is not reused.
-          # --slurp: same page-local-vs-global "last" bug as the comments
-          # fetch above — see the comment there, including why the filter runs
-          # in a standalone jq rather than gh's own --jq.
-          prior=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp 2>/dev/null \
-            | jq -r '[(add // [])[] | select(.user.login=="claude[bot]" or .user.login=="github-actions[bot]")
-                  | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED" or .state=="DISMISSED")]
-                  | last
-                  | if . == null then ""
-                    elif .state != "DISMISSED" then .state
-                    else ((((.body // "") | capture("Verdict\\*\\*:[ \t]*(?<v>[^\n]*)")? | .v) // "")
-                      | if test("Changes required") then "CHANGES_REQUESTED:dismissed"
-                        elif test("Safe to merge") then "APPROVED:dismissed"
-                        else "" end)
-                    end' \
-            2>/dev/null || true)
-
-          skip=false
-          if [[ "$RERUN" == "true" ]]; then
-            # The rerun label asks for a fresh review of an unchanged diff:
-            # something outside it changed (a fix on the base branch, new
-            # upstream notes), which this fingerprint cannot see. Without this
-            # the only way past a stale "changes requested" was to close the PR
-            # and let Renovate open a new one.
-            echo "Forced re-review requested by label - not reusing the prior verdict"
-          elif [[ -n "$stored" && "$stored" == "$fingerprint" && -n "$prior" ]]; then
-            skip=true
+          # Use only the latest sticky comment, including across page boundaries.
+          comment=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --slurp |
+            jq -c --arg marker "$USAGE_MARKER" '
+              [(add // [])[] | select(.user.login == "github-actions[bot]"
+                and (.body | startswith($marker + "\n")))] | last')
+          cid=$(jq -r '.id // empty' <<< "$comment")
+          record=$(jq -r '(.body // "") | split("\n")[1] // ""' <<< "$comment")
+          pattern='^<!-- fingerprint:([a-f0-9]{64}) review:([1-9][0-9]*) commit:([a-f0-9]{40}) -->$'
+          if [[ "$RERUN" != "true" && "$record" =~ $pattern ]]; then
+            stored=${BASH_REMATCH[1]}
+            export CACHE_ID=${BASH_REMATCH[2]} CACHE_COMMIT=${BASH_REMATCH[3]} SKIP=true
+            if [[ "$stored" == "$fingerprint" ]] && \
+              gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp | jq -er "$REVIEW_QUERY" >/dev/null; then
+              {
+                echo "skip_claude=true"
+                echo "cache_id=$CACHE_ID"
+                echo "cache_commit=$CACHE_COMMIT"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
-          echo "skip_claude=$skip" >> "$GITHUB_OUTPUT"
-          echo "current=$fingerprint stored=${stored:-none} prior=${prior:-none} -> skip_claude=$skip"
+
+          # Claim this run's slot before starting a new review. Keep all of
+          # the previous usage table. Failure to replace a marker stops here.
+          [[ "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" == "$SHA" ]] || exit 1
+          run="<!-- review-run:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT -->"
+          if [[ -n "$cid" ]]; then
+            [[ "$cid" =~ ^[1-9][0-9]*$ ]] || exit 1
+            body=$(jq -r --arg run "$run" '
+              .body | split("\n") | [.[0], $run] +
+              (.[1:] | map(select(startswith("<!-- fingerprint:") or startswith("<!-- review-run:") | not)))
+              | join("\n")' <<< "$comment")
+            gh api -X PATCH "repos/$REPO/issues/comments/$cid" -f body="$body" >/dev/null
+          else
+            body=$(printf '%s\n%s\n### Claude Review Usage\nAwaiting usage data.' "$USAGE_MARKER" "$run")
+            cid=$(gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" --jq .id)
+            [[ "$cid" =~ ^[1-9][0-9]*$ ]] || exit 1
+          fi
+          echo "usage_id=$cid" >> "$GITHUB_OUTPUT"
+          echo "skip_claude=false" >> "$GITHUB_OUTPUT"
 
       - name: Load repo context
         id: ctx
@@ -604,12 +565,10 @@ jobs:
         run: |
           set -uo pipefail
           # Deterministic pre-flight: confirm the OAuth token still authenticates
-          # BEFORE spending a review. The reviewer fails OPEN on transient Claude
-          # errors (so a blip doesn't wedge auto-merge), which would otherwise let
-          # an EXPIRED/REVOKED token silently pass PRs through unreviewed. This step
-          # closes that gap: a clean 401 is flagged loudly and blocks (fail closed);
-          # an EVIDENCED 429 (spend cap, or a real limit carrying reset headers)
-          # blocks too; 400/5xx/timeout is "inconclusive" (our request or the
+          # before spending a review. A 401 blocks at pre-flight, as does
+          # a confirmed usage limit. The only pass-through on review error
+          # is a numeric 5xx in the final result of an ordinary review.
+          # A pre-flight 400/5xx/timeout is "inconclusive" (our request or the
           # network, not the token) so header/model drift can never false-flag.
           #
           # sk-ant-oat01 OAuth tokens authenticate via `Authorization: Bearer`
@@ -1027,8 +986,10 @@ jobs:
 
       - name: Publish review status
         id: status
-        if: always()
+        # Cancellation leaves the opening status alone, even on a reopen.
+        if: "!cancelled()"
         env:
+          PENDING_ID: ${{ steps.opening.outputs.id }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -1038,6 +999,9 @@ jobs:
           GATED: ${{ steps.gate.outputs.gated }}
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           SKIP: ${{ steps.fp.outputs.skip_claude }}
+          CACHE_ID: ${{ steps.fp.outputs.cache_id }}
+          CACHE_COMMIT: ${{ steps.fp.outputs.cache_commit }}
+          FP_OUTCOME: ${{ steps.fp.outcome }}
           TOKEN_STATE: ${{ steps.token_check.outputs.token_state }}
           TOKEN_REASON: ${{ steps.token_check.outputs.token_reason }}
           TOKEN_DETAIL: ${{ steps.token_check.outputs.token_detail }}
@@ -1051,6 +1015,10 @@ jobs:
         run: |
           context="claude/renovate-review"
 
+          if [[ "$GATED" == "true" && "$CLAUDE_OUTCOME" == "cancelled" ]]; then
+            exit 0
+          fi
+
           if [[ "$IS_RENOVATE" == "false" ]]; then
             # Human PR or non-Renovate author - not gated.
             state="success"
@@ -1063,10 +1031,13 @@ jobs:
             # that would let a real Renovate PR through unreviewed.
             state="failure"
             desc="Classify PR step failed - could not determine Renovate status, re-run"
-          elif [[ "$GATED" != "true" ]]; then
+          elif [[ "$GATED" == "false" ]]; then
             # Digest-only or GitHub Actions bump - ungated, pass through.
             state="success"
             desc="Ungated update type (digest/github-actions) - auto-approved"
+          elif [[ "$GATED" != "true" || -z "$PENDING_ID" ]]; then
+            echo "::error::Could not start the review status"
+            exit 1
           elif [[ "$WF_STALE" == "true" ]]; then
             # Not a verdict. The branch carries an older copy of the calling
             # workflow and a Renovate rebase has been requested (the check only
@@ -1074,6 +1045,9 @@ jobs:
             # replaces this status.
             state="pending"
             desc="No review yet: ${WF_PATH##*/} is behind the base branch - Renovate rebase ${WF_REBASE:-requested}; the review runs after it"
+          elif [[ "$CLAUDE_OUTCOME" == "skipped" && "$SKIP" != "true" && "$TOKEN_STATE" != "invalid" && "$TOKEN_STATE" != "rate-limited" ]]; then
+            state="failure"
+            desc="A prerequisite step failed before review - check the workflow run"
           elif [[ "$TOKEN_STATE" == "invalid" ]]; then
             # Dead token: no review happened. Fail closed and block - the run also
             # fails red via the "Flag invalid token" step below. The two reasons need
@@ -1100,62 +1074,24 @@ jobs:
               desc="Claude usage limit hit (429) - re-run once the window resets${TOKEN_DETAIL:+: $TOKEN_DETAIL}"
             fi
           else
-            # Gated version bump - read the latest verdict. Works for fresh runs
-            # AND fingerprint-skips (the prior review is still on the PR).
-            # Same DISMISSED-aware resolver as the fingerprint gate above — see the
-            # long comment there for why. Emits "<STATE>" for a live review or
-            # "<STATE>:dismissed" when the verdict had to be recovered from the body
-            # of a review that dismiss_stale_reviews_on_push wiped.
-            #
-            # Which reviews may count as THIS cycle's verdict depends on why we
-            # are here. After a fingerprint skip (SKIP == true) the diff is
-            # byte-identical to one Claude already reviewed, so the latest
-            # verdict on the PR is reused whatever commit it was posted
-            # against. Otherwise the diff changed and Claude was meant to run,
-            # so only a review submitted against THIS head commit says
-            # anything about THIS diff: a review's commit_id is the head SHA
-            # it was posted at, so anything older is last cycle's verdict for
-            # the OLD diff. Without that filter a Claude step that errored
-            # before posting inherited the stale approval and this step
-            # posted success for a diff nobody had reviewed. Filtering on the
-            # commit rather than on the step's outcome also keeps a verdict
-            # Claude DID post this cycle even if its step then failed (a
-            # timeout after the review went up), which an outcome gate would
-            # have thrown away. SKIP and SHA are read from the environment
-            # inside jq so the program stays single-quoted.
-            #
-            # A forced re-review (RERUN) narrows it further to reviews
-            # submitted since this run started: the head is usually the same
-            # commit the earlier verdict was posted against, and that verdict
-            # is exactly what the label asked to replace. Without this, a
-            # rerun that hit a mid-review 429 would pass on the old approval.
-            if [[ "$SKIP" == "true" ]]; then
-              echo "Verdict scope: latest review on the PR (diff unchanged since it was reviewed)"
-            else
-              echo "Verdict scope: reviews posted against $SHA only"
-            fi
+            # Resolve exactly the record chosen at the fingerprint check,
+            # or a verdict submitted for this head since classification.
+            set -o pipefail
             resolved=""
-            for attempt in 1 2 3; do
-              # --slurp: same page-local-vs-global "last" bug as the
-              # fingerprint gate's resolver above — see that comment (and the
-              # comments fetch there for why the filter runs in standalone jq).
-              resolved=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp 2>/dev/null \
-                | jq -r '[(add // [])[] | select(.user.login == "claude[bot]" or .user.login == "github-actions[bot]")
-                      | select(.state=="APPROVED" or .state=="CHANGES_REQUESTED" or .state=="DISMISSED")
-                      | select(env.SKIP == "true" or .commit_id == env.SHA)
-                      | select(env.RERUN != "true" or (.submitted_at // "") >= env.STARTED)]
-                      | last
-                      | if . == null then ""
-                        elif .state != "DISMISSED" then .state
-                        else ((((.body // "") | capture("Verdict\\*\\*:[ \t]*(?<v>[^\n]*)")? | .v) // "")
-                          | if test("Changes required") then "CHANGES_REQUESTED:dismissed"
-                            elif test("Safe to merge") then "APPROVED:dismissed"
-                            else "" end)
-                        end' 2>/dev/null || echo "")
-              [[ -n "$resolved" ]] && break
-              echo "Attempt $attempt: resolved='' - retrying in 5s..."
-              sleep 5
-            done
+            if [[ "$FP_OUTCOME" == "failure" ]]; then
+              echo "::error::Could not prepare the review cache"
+            else
+              for _ in 1 2 3; do
+                if row=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp \
+                  | jq -er "$REVIEW_QUERY"); then
+                  IFS=$'\t' read -r resolved review_id review_commit <<< "$row"
+                  echo "review_id=$review_id" >> "$GITHUB_OUTPUT"
+                  echo "review_commit=$review_commit" >> "$GITHUB_OUTPUT"
+                  break
+                fi
+                sleep 5
+              done
+            fi
             # Tells the label step a forced review really produced a verdict.
             if [[ "$RERUN" == "true" && -n "$resolved" ]]; then
               echo "fresh_verdict=true" >> "$GITHUB_OUTPUT"
@@ -1184,10 +1120,8 @@ jobs:
               state="failure"
               desc="Forced re-review posted no verdict (outcome=${CLAUDE_OUTCOME:-none}) - re-run; the rerun label stays on"
             elif [[ "$SKIP" == "true" ]]; then
-              # Diff unchanged but the prior verdict vanished (review dismissed?).
-              # Don't hard-block on a bookkeeping gap.
-              state="success"
-              desc="Diff unchanged since last review - prior verdict reused"
+              state="failure"
+              desc="The selected review is no longer current - re-run the review"
             elif [[ "$CLAUDE_OUTCOME" == "success" && -z "${EXEC_FILE:-}" ]]; then
               # The action returned success without ever running Claude (no
               # execution file). Its workflow validation does this: it refuses
@@ -1197,59 +1131,38 @@ jobs:
               state="failure"
               desc="Claude action did not start (workflow validation, see the run log) - no review happened; re-run later or rebase the PR"
             elif [[ "$CLAUDE_OUTCOME" == "success" ]]; then
-              # Claude ran cleanly but never posted a verdict (e.g. hit max-turns).
-              # This is an anomaly worth a human look, not a transient blip - fail.
+              # Successful completion alone says nothing about the verdict.
               state="failure"
               desc="Claude finished without posting a verdict - review manually"
-            elif [[ "$CLAUDE_OUTCOME" == "skipped" ]]; then
-              # The Claude step's own `if:` already rules out the two legitimate
-              # skip reasons above (fingerprint SKIP, TOKEN_STATE invalid/rate-
-              # limited) and GATED is 'true' here - so a skip at this point can
-              # only mean a prerequisite step upstream (blast list, model tier,
-              # fingerprint check, repo context, token validation) failed and
-              # GitHub Actions' implicit success() gating skipped everything
-              # after it, Claude included. Claude never got a chance to run, so
-              # there is no verdict to pass through - fail closed like every
-              # other "Claude didn't review this" case, per the fail-closed
-              # design this workflow exists to enforce (see AGENTS.md).
-              state="failure"
-              desc="A prerequisite step failed before Claude could run - check the workflow run, review manually"
             else
-              # Claude step actually started and then errored/was cancelled with
-              # no verdict posted. The usage window can also run out MID-review
-              # (the pre-flight passed, a later turn got 429): the action's
-              # result record then carries api_error_status=429 and the reset
-              # time. That is the same hours-long outage as the pre-flight case,
-              # so fail closed on it. Anything else (API blip, timeout) is a
-              # genuine transient failure != changes-requested: pass through so
-              # the auto-merge pipeline isn't wedged. Surfaced in the status for
-              # audit either way.
-              limit_msg=""
-              if [[ -n "${EXEC_FILE:-}" && -f "$EXEC_FILE" ]]; then
-                limit_msg=$(jq -r 'map(select(.type=="result")) | last | select(.api_error_status == 429) | .result // "429"' \
-                  "$EXEC_FILE" 2>/dev/null | head -c 100 || true)
+              # Turn limits, timeouts and unreadable results all require a retry.
+              # Only an explicit server error in the last result qualifies.
+              state="failure"
+              desc="Review ended without a verdict - re-run or review manually"
+              code=""
+              if [[ "$CLAUDE_OUTCOME" == "failure" && -f "${EXEC_FILE:-}" ]]; then
+                code=$(jq -sr '
+                  select(length == 1 and (.[0] | type == "array")) | .[0]
+                  | map(select(.type == "result")) | last | .api_error_status
+                  | select(type == "number" and . == floor)' "$EXEC_FILE" 2>/dev/null) || code=""
               fi
-              if [[ -n "$limit_msg" ]]; then
-                state="failure"
-                desc="Claude usage limit hit mid-review (429) - re-run once the window resets: ${limit_msg}"
-              else
+              if [[ "$code" == 429 ]]; then
+                desc="Claude usage limit hit mid-review (429) - re-run once the window resets"
+              elif [[ "$code" =~ ^5[0-9][0-9]$ ]]; then
                 state="success"
-                desc="Claude review errored (outcome=${CLAUDE_OUTCOME:-none}) - passed through, review manually"
+                desc="Review service returned HTTP $code - passed through, review manually"
               fi
             fi
           fi
 
-          # Adding the rerun label cancels a routine run in flight on the same
-          # commit, and a cancelled run still reaches this step. Its success
-          # would stand until the forced run posts its pending status, long
-          # enough to auto-merge on the verdict the label is replacing. So a
-          # routine run re-reads the live labels before it posts a success.
+          # Re-read labels in case the request for a new review arrived
+          # before the runner received its cancellation.
           # A lookup that keeps failing counts as "cannot tell": pending, so a
           # re-run decides, rather than success on a verdict that may be
           # superseded.
           if [[ "$state" == "success" && "$GATED" == "true" && "$RERUN" != "true" ]]; then
             live="" ; looked=false
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if live=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join("\n")' 2>/dev/null); then
                 looked=true
                 break
@@ -1265,6 +1178,19 @@ jobs:
             fi
           fi
 
+          # Only finish the pending status this attempt opened. The API
+          # returns newest first and another attempt can share the same SHA.
+          if [[ "$GATED" == "true" ]]; then
+            set -o pipefail
+            latest=$(gh api "repos/$REPO/commits/$SHA/statuses" --paginate --slurp \
+              | jq -er --arg context "$context" '
+                  first((add // [])[] | select(.context == $context)) | .id')
+            if [[ "$latest" != "$PENDING_ID" ]]; then
+              echo "Another run has updated this review status"
+              exit 0
+            fi
+          fi
+
           # The statuses API rejects descriptions over 140 chars (422), which
           # would drop the gate entirely - clamp rather than fail.
           desc="${desc:0:140}"
@@ -1274,6 +1200,7 @@ jobs:
             -f context="$context" \
             -f description="$desc" \
             -f target_url="$RUN_URL"
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       # Check out THIS workflow's own commit for the usage reporter, not `main`.
       # Callers pin us by SHA (`@<sha> # v1`), but that pin covers only this YAML
@@ -1285,7 +1212,8 @@ jobs:
       # directory in its Glob/Grep of the repo. The dotted path keeps it clear of
       # anything a caller might have at the workspace root.
       - name: Checkout usage reporter
-        if: always() && steps.gate.outputs.gated == 'true' && steps.wfdrift.outputs.stale != 'true' && steps.fp.outputs.skip_claude != 'true'
+        id: reporter
+        if: "!cancelled() && steps.fp.outputs.skip_claude == 'false'"
         continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1298,12 +1226,16 @@ jobs:
         # Skip when the Claude step was skipped (diff unchanged): there's no new
         # usage to report, and rewriting the sticky comment would drop the stored
         # fingerprint and defeat the next skip.
-        if: always() && steps.gate.outputs.gated == 'true' && steps.wfdrift.outputs.stale != 'true' && steps.fp.outputs.skip_claude != 'true'
+        if: "!cancelled() && steps.reporter.outcome == 'success'"
         continue-on-error: true
         env:
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
           MODEL: ${{ steps.model_tier.outputs.model }}
           FINGERPRINT: ${{ steps.fp.outputs.fingerprint }}
+          REVIEW_ID: ${{ steps.status.outputs.review_id }}
+          REVIEW_COMMIT: ${{ steps.status.outputs.review_commit }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          USAGE_ID: ${{ steps.fp.outputs.usage_id }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -1317,7 +1249,7 @@ jobs:
         # reviews fresh instead of falling back on the stored fingerprint and
         # the verdict the label was meant to replace. Removing a label does
         # not start a run: callers trigger on `labeled`, not `unlabeled`.
-        if: always() && steps.status.outputs.fresh_verdict == 'true'
+        if: "!cancelled() && steps.status.outputs.published == 'true' && steps.status.outputs.fresh_verdict == 'true'"
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
