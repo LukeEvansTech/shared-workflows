@@ -98,6 +98,22 @@ def test_regular_files_and_unrelated_links_pass(tmp_path):
     assert _find(repo) == (1, "")
 
 
+def test_index_read_failure_requires_review(tmp_path):
+    repo = _new_repo(tmp_path / "repo")
+    (repo / ".git/index").write_bytes(b"incomplete")
+    assert _find(repo) == (2, "")
+
+
+def test_disk_scan_failure_requires_review(tmp_path, monkeypatch):
+    repo = _new_repo(tmp_path / "repo")
+    (repo / ".github/workflows").mkdir(parents=True)
+    stub = tmp_path / "find"
+    stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    assert _find(repo) == (2, "")
+
+
 def test_repository_without_github_directory_passes(tmp_path):
     assert _find(_new_repo(tmp_path / "repo")) == (1, "")
 
