@@ -73,6 +73,9 @@ if [[ -z "$OWNER" || -z "$BASE_DIR" ]]; then
 fi
 
 mkdir -p "$BASE_DIR"
+# Keep trailing newlines in the directory name through command substitution.
+BASE_DIR=$(CDPATH='' cd -P -- "$BASE_DIR" && printf '%s.' "$PWD")
+BASE_DIR=${BASE_DIR%.}
 
 ONBOARDED=()
 SKIPPED_ARCHIVED=()
