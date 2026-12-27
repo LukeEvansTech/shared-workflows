@@ -120,7 +120,7 @@ python3 scripts/sync_markdownlint.py
 
 2. **Repository classification lives in `scripts/audit_zensical_standard.py`** — `REPOS_PUBLISHING` (publish docs) vs `REPOS_BUILD_ONLY` (build-only, rolled out with `--allow-no-pages`). This is the source of truth for which flags each repo's rollout needs. `sync_markdownlint.py` has its own flat repository list.
 
-3. **`rollout_zensical_standard.py` commits straight to each repo's default branch** (no PRs) via `gh api PUT /contents`. It is idempotent (re-running produces NO-CHANGE) and renders `templates/*` by substituting the `<SHA>` placeholder with the latest `shared-workflows` `main` SHA.
+3. **`rollout_zensical_standard.py` commits straight to each repository's default branch** via GitHub's `createCommitOnBranch`. It pins templates to the shared `v1` SHA, reads the target at one commit and submits replacements and removals together. A changed branch head rejects the commit. Inspect the new head and rerun with `--dry-run` before retrying. A conforming repository needs no commit.
 
 4. **Permissions:** every workflow uses top-level `permissions: contents: read` with job-level write scopes (zizmor `excessive-permissions`, CHECKOV `CKV2_GHA_1`). A caller must grant the lint job ≥ the perms the reusable needs, or the run fails with `startup_failure`.
 
