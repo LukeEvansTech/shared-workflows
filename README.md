@@ -44,14 +44,22 @@ jobs:
 
 <!-- -->
 
-> **Why permissions at the job level?** Top-level `contents: read` is read-only
-> by default (least-privilege; satisfies CHECKOV `CKV2_GHA_1`). Per-job
-> permissions add the specific writes super-linter needs (`statuses: write` for
-> per-linter check statuses, `pull-requests: write` for the PR summary comment).
-> Job-level scoping satisfies zizmor's `excessive-permissions` audit — only the
-> lint job gets the writes, no other (hypothetical) job in the same workflow
-> would. Callers must grant equal-or-greater permissions on the lint job,
-> otherwise the runner refuses to start (`startup_failure`).
+The caller grants the three permissions shown above. The reusable grants
+`contents: read` to the lint job, including collection installation and plugin
+checks. A separate GitHub-hosted job has only `statuses: write` and
+`pull-requests: write`. It checks out no code, validates the saved table against
+the pinned linter names and publishes `--> Linted:` statuses and a summary.
+Diagnostics stay in the lint job. Fork and Dependabot PRs keep the job summary
+without posting. Soft launch reports individual errors and keeps collection
+and publication failures non-blocking. With soft launch off, missing or invalid
+tables fail reporting. The lint runner uses the existing Python setup step
+when it needs collections or has no `python3` command.
+
+For callers with `ansible/requirements.yml`, update the lint pin to this split
+workflow and check that `lint` and `report` run separately **before** enabling
+`renovate-review.yml`. Keep the reporting permissions on the caller job. When
+updating Super-Linter, compare its language list and summary format with the
+reporting fixtures.
 
 ### Inputs
 
@@ -176,7 +184,7 @@ missing or empty context file fails the review closed.
 | `ungated-labels`             | string  | `type/digest\|renovate/github-action`                    | Renovate labels that skip review entirely                                     |
 | `rerun-label`                | string  | `renovate-review/rerun`                                  | PR label that forces a fresh review, then is removed                          |
 | `runner`                     | string  | `ubuntu-latest`                                          | Runner label to execute on                                                    |
-| `timeout-minutes`            | number  | `30`                                                     | Job timeout; a timeout mid-review hits the fail-open path                     |
+| `timeout-minutes`            | number  | `30`                                                     | Timeout can leave a pending check. Re-run to finish.                          |
 
 Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty regular expression — an empty one would match every PR title, so the job fails loudly rather than silently mis-tiering every bump.
 
@@ -214,12 +222,18 @@ to start anyway, the status says so rather than blaming the reviewer.
 
 ### Failure modes
 
-The review **fails closed** (PR blocks) when the token is dead (401), refused by org policy
-(403 `permission_error`), or the usage window is spent (429, whether hit at pre-flight or
-mid-review). It **fails open** (PR passes, flagged in the status) only on genuinely transient
-errors, so a blip cannot wedge the auto-merge pipeline. Each closed failure also emits a red
-annotation naming the fix — rotate the token, re-mint from an allowed account, or simply re-run
-once the window resets.
+Every gated run posts pending after classification, including reopens. Only the
+run that still owns the pending status can finish it. Ungated updates pass through.
+
+| Gated review outcome                                                                  | Commit status                                      |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Cancelled or stopped before publication                                               | Pending until another run completes                |
+| Waiting for a rebase                                                                  | Pending                                            |
+| Invalid token, policy denial or confirmed rate limit                                  | Failure                                            |
+| Approval or request for changes, even before a later action error                     | Success or failure according to the verdict        |
+| Forced review without a verdict                                                       | Failure, with the rerun label retained             |
+| Ordinary failed review without a verdict and numeric HTTP 500–599 in its final result | Success with a manual review notice                |
+| Other missing verdict, including turn limit, timeout or missing result                | Failure if the status step runs, otherwise pending |
 
 ### Pinning and versions
 

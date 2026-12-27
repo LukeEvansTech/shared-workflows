@@ -6,10 +6,24 @@ because Pages is disabled). See memory project_buildonly_rollout_gotcha.
 """
 
 from audit_zensical_standard import REPOS_BUILD_ONLY, REPOS_PUBLISHING
-from rollout_zensical_standard import resolve_publish_flags
+from rollout_zensical_standard import render_template, resolve_publish_flags
 
 BUILD_ONLY = REPOS_BUILD_ONLY[0]
 PUBLISHING = REPOS_PUBLISHING[0]
+
+
+def test_docs_caller_permissions_follow_publication():
+    for publish in (False, True):
+        text = render_template("docs.yml", "a" * 40, publish, not publish)
+        main, pull_request = text.split("  docs-pr:")
+        assert ("pages: write" in main) == publish
+        assert ("id-token: write" in main) == publish
+        assert ("publish: ${{" in main) == publish
+        assert ("\n      publish: false" in main) != publish
+        assert "contents: read" in main
+        assert "publish: false" in pull_request
+        assert "contents: read" in pull_request
+        assert ": write" not in pull_request
 
 
 def test_build_only_defaults_to_no_publish_and_allow_no_pages():
