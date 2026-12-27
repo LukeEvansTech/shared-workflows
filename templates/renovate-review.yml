@@ -34,13 +34,12 @@ permissions:
 jobs:
   review:
     if: github.event.action != 'labeled' || github.event.label.name == 'renovate-review/rerun'
-    # Per-job write scopes: post the review, set the gating commit status.
+    # Per-job write scopes: update the verdict comment, set the gating commit status.
     # The reusable needs at least these or the run fails with startup_failure.
     permissions:
       contents: read
       pull-requests: write
       statuses: write
-      id-token: write
     uses: LukeEvansTech/shared-workflows/.github/workflows/renovate-review.yml@<SHA> # v1
     with:
       # Alternation regex of high-blast-radius components, matched
