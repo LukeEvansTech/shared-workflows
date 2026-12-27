@@ -197,6 +197,28 @@ def resolve(env, comment, slot, fingerprint):
     return data["verdict"]
 
 
+def comparison_text(body):
+    prior = previous_result(body)
+    if prior:
+        verdict, head, _, text = prior
+        return f"\n\nPrevious result: {verdict} at `{head}`\n\n```text\n{text}\n```"
+
+    # An interrupted attempt has already replaced the result with a reservation.
+    # Carry the comparison forward without restoring a reusable fingerprint.
+    pending = re.fullmatch(
+        rf"{re.escape(MARKER)}\n<!-- review-run:{RUN} -->\nNo current verdict\."
+        rf"(\n\nPrevious result: (?:safe|changes) at `{SHA}`\n\n```text\n"
+        r"(.{1,8000})\n```)",
+        body,
+        re.DOTALL,
+    )
+    if pending:
+        text = pending.group(2)
+        if valid_text(text) and text == text.translate(PLAIN):
+            return pending.group(1)
+    return ""
+
+
 def prepare(env, path, comment, slot, fingerprint):
     check_current(env)
     if comment and env["RERUN"] == "false" and cached(comment["body"], fingerprint):
@@ -205,11 +227,8 @@ def prepare(env, path, comment, slot, fingerprint):
     # Retire the cache key before starting work. Keep a plain copy of the
     # prior findings for comparison only, outside the cache header.
     body = f"{MARKER}\n{slot}\nNo current verdict."
-    prior = previous_result(comment["body"]) if comment else None
-    if prior:
-        verdict, head, _, text = prior
-        body += f"\n\nPrevious result: {verdict} at `{head}`\n\n```text\n{text}\n```"
     if comment:
+        body += comparison_text(comment["body"])
         saved = api(f"issues/comments/{comment['id']}", "-X", "PATCH", body=body)
         require(saved["id"] == comment["id"])
     else:

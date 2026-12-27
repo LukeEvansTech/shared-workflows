@@ -230,6 +230,22 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(self.env["MODE"], "fresh")
         self.assertIsNone(rv.cached(earlier(), "none"))
 
+    def test_retry_keeps_prior_findings_for_comparison_only(self):
+        self.pages = [[comment(earlier("changes"))]]
+        self.env["FINGERPRINT"] = "d" * 64
+        for attempt in ("1", "2", "3"):
+            self.env["GITHUB_RUN_ATTEMPT"] = attempt
+            self.invoke("prepare")
+            self.assertEqual(self.env["MODE"], "fresh")
+            body = self.pages[0][0]["body"]
+            self.assertIn(f"<!-- review-run:11:{attempt} -->", body)
+            self.assertIn(f"Previous result: changes at `{OLD}`", body)
+            self.assertEqual(body.count("Notes"), 1)
+            self.assertIsNone(rv.cached(body, KEY))
+            self.assertIsNone(rv.cached(body, self.env["FINGERPRINT"]))
+        self.assertEqual(rv.comparison_text(body + "extra"), "")
+        self.assertEqual(rv.comparison_text(body.replace("Notes", "<tag>")), "")
+
     def test_failed_or_late_result_never_publishes(self):
         self.invoke("prepare")
         for field, value in (
