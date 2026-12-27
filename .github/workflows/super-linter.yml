@@ -113,8 +113,8 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
-      statuses: write
-      pull-requests: write
+    outputs:
+      rows: ${{ steps.summary.outputs.rows }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -123,8 +123,13 @@ jobs:
           # SARIF emit / linting only needs read-only checkout. (zizmor: artipacked)
           persist-credentials: false
 
-      - name: Set up Python for Ansible collections
-        if: hashFiles('ansible/requirements.yml') != ''
+      - name: Check for Python on the lint runner
+        id: python
+        shell: bash
+        run: command -v python3 >/dev/null || echo "missing=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python for Ansible and lint results
+        if: hashFiles('ansible/requirements.yml') != '' || steps.python.outputs.missing == 'true'
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.14"
@@ -567,13 +572,17 @@ jobs:
           fi
 
       - name: Super-Linter
+        id: check
         uses: super-linter/super-linter@9e863354e3ff62e0727d37183162c4a88873df41 # v8.6.0
         continue-on-error: ${{ inputs.soft-launch }}
         env:
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
           VALIDATE_ALL_CODEBASE: ${{ inputs.validate-all-codebase }}
           FILTER_REGEX_EXCLUDE: ${{ inputs.filter-regex-exclude }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Read-only metadata for the GitHub Actions linter.
+          GITHUB_TOKEN: ${{ github.token }}
+          MULTI_STATUS: false
+          ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
           LOG_LEVEL: WARN
           SAVE_SUPER_LINTER_SUMMARY: true
           SAVE_SUPER_LINTER_OUTPUT: true
@@ -679,3 +688,119 @@ jobs:
           # Repos with genuinely static HTML that want prettier formatting can
           # run it in their own CI, where the file set is theirs to control.
           VALIDATE_HTML_PRETTIER: false
+
+      - name: Collect lint rows
+        id: summary
+        continue-on-error: ${{ inputs.soft-launch }}
+        if: "!cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure')"
+        shell: bash
+        run: |
+          python3 -I - <<'PYTHON'
+          import os
+          import re
+          from pathlib import Path
+
+          # Read just the first table. The diagnostics below it can be large.
+          path = Path("super-linter-output/super-linter-summary.md")
+          with path.open("rb") as summary:
+              raw = summary.read(16385).replace(b"\r\n", b"\n")
+          heading, end, rest = raw.partition(b"\n\n")
+          if heading.strip() != b"# Super-linter summary" or not end:
+              raise SystemExit("Missing lint summary heading")
+          table, end, footer = rest.partition(b"\n\n")
+          if not end or not footer:
+              raise SystemExit("Incomplete or oversized lint table")
+          lines = table.decode().splitlines()
+          if (len(lines) < 2 or lines[0].replace(" ", "") != "|Language|Validationresult|"
+                  or not re.fullmatch(r"\| *-+ *\| *-+ *\|", lines[1])):
+              raise SystemExit("Unexpected lint table header")
+          rows = []
+          for line in lines[2:]:
+              row = re.fullmatch(r"\| *([A-Z0-9_]+) *\| *(Pass ✅|Fail ❌) *\|", line)
+              if not row:
+                  raise SystemExit("Unexpected lint row")
+              rows.append(row[1] + "=" + row[2].split()[0])
+          if not rows and not footer.startswith(b"All files and directories linted successfully"):
+              raise SystemExit("Missing lint rows")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("rows=v1:" + ",".join(rows), file=output)
+          PYTHON
+
+  report:
+    needs: lint
+    if: >-
+      !cancelled() && (needs.lint.result == 'success' || needs.lint.result == 'failure')
+      && github.actor != 'dependabot[bot]'
+      && (!github.event.pull_request || (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.user.login != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      statuses: write
+      pull-requests: write
+    steps:
+      - name: Publish lint results
+        continue-on-error: ${{ inputs.soft-launch }}
+        shell: bash
+        env:
+          ROWS: ${{ needs.lint.outputs.rows }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          DETAILS: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 -I - <<'PYTHON'
+          import os
+          import subprocess
+
+          # From lib/globals/languages.sh, excluding disabled linters. Check the
+          # entire message again here before posting even the first status.
+          allowed = set("""
+              ANSIBLE ARM BASH BASH_EXEC CLANG_FORMAT CLOUDFORMATION CLOJURE COFFEESCRIPT CPP
+              CSHARP CSS CSS_PRETTIER DART DOCKERFILE_HADOLINT DOTNET_SLN_FORMAT_ANALYZERS
+              DOTNET_SLN_FORMAT_STYLE DOTNET_SLN_FORMAT_WHITESPACE EDITORCONFIG
+              GITHUB_ACTIONS GITHUB_ACTIONS_ZIZMOR GIT_COMMITLINT GIT_MERGE_CONFLICT_MARKERS
+              GO GO_MODULES GO_RELEASER GOOGLE_JAVA_FORMAT GRAPHQL_PRETTIER GROOVY HTML JAVA
+              JAVASCRIPT_ES JAVASCRIPT_PRETTIER JSON JSON_PRETTIER JSONC JSONC_PRETTIER JSX
+              JSX_PRETTIER JUPYTER_NBQA_BLACK JUPYTER_NBQA_FLAKE8 JUPYTER_NBQA_ISORT
+              JUPYTER_NBQA_MYPY JUPYTER_NBQA_PYLINT JUPYTER_NBQA_RUFF KOTLIN
+              KUBERNETES_KUBECONFORM LATEX LUA MARKDOWN MARKDOWN_PRETTIER NATURAL_LANGUAGE
+              OPENAPI PERL PHP_BUILTIN PHP_PHPCS PHP_PHPSTAN PHP_PSALM POWERSHELL PRE_COMMIT
+              PROTOBUF PYTHON_BLACK PYTHON_PYLINT PYTHON_FLAKE8 PYTHON_ISORT PYTHON_MYPY
+              PYTHON_RUFF R RENOVATE RUBY RUST_2015 RUST_2018 RUST_2021 RUST_2024 RUST_CLIPPY
+              SCALAFMT SHELL_SHFMT SNAKEMAKE_LINT SNAKEMAKE_SNAKEFMT SPELL_CODESPELL STATES
+              SQLFLUFF TERRAFORM_FMT TERRAFORM_TFLINT TERRAGRUNT TSX TYPESCRIPT_ES
+              TYPESCRIPT_PRETTIER VUE VUE_PRETTIER XML YAML YAML_PRETTIER
+          """.split())
+          data = os.environ["ROWS"]
+          if len(data) > 8192 or not data.startswith("v1:"):
+              raise SystemExit("Missing or oversized lint results")
+          rows = {}
+          for item in data[3:].split(",") if data[3:] else []:
+              name, _, result = item.partition("=")
+              if name not in allowed or name in rows or result not in ("Pass", "Fail"):
+                  raise SystemExit("Invalid or duplicate lint result")
+              rows[name] = result
+
+          def post(path, **payload):
+              cmd = ["gh", "api", "--silent", "-X", "POST", f"repos/{repo}/{path}"]
+              for key, value in payload.items():
+                  cmd.extend(["-f", f"{key}={value}"])
+              subprocess.run(cmd, check=True)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          details = os.environ["DETAILS"]
+          lines = ["# Super-linter summary", "", "| Language | Validation result |", "| --- | --- |"]
+          for name, result in rows.items():
+              passed = result == "Pass"
+              lines.append(f"| {name} | {result} {'✅' if passed else '❌'} |")
+              post("statuses/" + os.environ["SHA"], context="--> Linted: " + name,
+                   state="success" if passed else "error", target_url=details,
+                   description=("No" if passed else "Detected") + " linting or formatting errors")
+          if not rows:
+              lines = ["# Super-linter summary", "", "No files to lint."]
+          if os.environ["PR"]:
+              lines.extend(["", f"[GitHub Actions workflow run]({details})"])
+              post("issues/" + os.environ["PR"] + "/comments", body="\n".join(lines))
+          PYTHON
