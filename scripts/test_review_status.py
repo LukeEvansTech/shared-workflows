@@ -1,25 +1,25 @@
-"""Exercise the embedded status steps with a local status recorder."""
+"""Exercise the workflow's status transitions and job boundaries offline."""
 
 import json
 import os
 import subprocess
+import tempfile
 import textwrap
+import unittest
 from pathlib import Path
 
-WORKFLOW = Path(__file__).parents[1] / ".github/workflows/renovate-review.yml"
+ROOT = Path(__file__).parents[1]
+WORKFLOW = (ROOT / ".github/workflows/renovate-review.yml").read_text()
 STUB = r"""
-sleep() { :; }
-gh() {
+record_gh() {
     case "$*" in
         *"-X POST"*)
             [[ "$FAIL_POST" != true ]] || return 1
-            for arg; do
-                case "$arg" in state=*) echo "${arg#state=}" >> "$LOG";; esac
-            done
+            echo "$*" >> "$LOG"
             echo 17 ;;
-        *"/statuses"*) echo "[[{\"context\":\"claude/renovate-review\",\"id\":$LATEST}]]" ;;
-        *"/reviews"*) echo "$REVIEWS" ;;
-        *"pr view"*) echo "$LABEL" ;;
+        *"/statuses"*)
+            echo "[[{\"context\":\"claude/renovate-review\",\"id\":$LATEST}]]" ;;
+        *"/pulls/12"*) echo "$LABEL" ;;
         *) return 1 ;;
     esac
 }
@@ -27,98 +27,209 @@ gh() {
 
 
 def step(name):
-    block = WORKFLOW.read_text().split(f"      - name: {name}\n")[1]
+    block = WORKFLOW.split(f"      - name: {name}\n")[1]
     run = block.split("        run: |\n")[1].split("\n\n      - ")[0]
-    return textwrap.dedent(run.split("\n      #")[0])
+    return textwrap.dedent(run.split("\n      #")[0].split("\n  publish:")[0])
 
 
-def statuses(tmp_path, payload="", **options):
-    log = tmp_path / "states"
-    log.write_text("")
-    execution = tmp_path / "result"
-    execution.write_text(payload)
-    env = dict(
-        os.environ,
-        LOG=str(log),
-        EXEC_FILE=str(execution),
-        SHA="a" * 40,
-        REPO="sample/project",
-        PR="12",
-        IS_RENOVATE="true",
-        GATED="true",
-        CLAUDE_OUTCOME="failure",
-        SKIP="false",
-        REVIEWS="[[]]",
-        PENDING_ID="17",
-        LATEST="17",
-        RERUN="false",
-        RERUN_LABEL="review-again",
-        GITHUB_OUTPUT=str(tmp_path / "outputs"),
-    )
-    workflow = WORKFLOW.read_text()
-    if "      REVIEW_QUERY: |" in workflow:
-        query = workflow.split("      REVIEW_QUERY: |")[1].split("    steps:")[0]
-        env["REVIEW_QUERY"] = textwrap.dedent(query)
-    env.update(options)
-    if env["GATED"] == "true":
-        subprocess.run(
-            ["bash", "-e", "-c", STUB + step("Mark gated review pending")],
-            env=env,
-            check=True,
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log = Path(tmp.name) / "states"
+        self.output = Path(tmp.name) / "outputs"
+
+    def statuses(self, **options):
+        self.log.write_text("")
+        self.output.write_text("")
+        env = dict(
+            os.environ,
+            LOG=str(self.log),
+            GITHUB_OUTPUT=str(self.output),
+            GITHUB_REPOSITORY="sample/project",
+            REPO="sample/project",
+            PR="12",
+            SHA="a" * 40,
+            RUN_URL="run-url",
+            GATED="true",
+            STALE="false",
+            PREPARED="success",
+            MODE="fresh",
+            RESULT="success",
+            RESOLVED="success",
+            DECISION="safe",
+            RERUN="false",
+            RERUN_LABEL="review-again",
+            LABEL="",
+            PENDING_ID="17",
+            LATEST="17",
+            FAIL_POST="false",
         )
-    subprocess.run(
-        ["bash", "-e", "-c", STUB + step("Publish review status")],
-        env=env,
-        check=True,
-    )
-    return log.read_text().splitlines()
+        env.update(options)
+        names = ["Publish review status"]
+        if env["GATED"] == "true":
+            names.insert(0, "Mark gated review pending")
+        for name in names:
+            script = step(name).replace("gh api ", "record_gh api ")
+            subprocess.run(["bash", "-e", "-c", STUB + script], env=env, check=True)
+        states = []
+        for call in self.log.read_text().splitlines():
+            self.assertIn("context=claude/renovate-review", call)
+            self.assertIn("repos/sample/project/statuses/" + env["SHA"], call)
+            states.append(call.split("state=")[1].split()[0])
+        return states
 
+    def test_classification(self):
+        for author, labels, gated, rerun in (
+            ("renovate[bot]", ["type/digest"], "false", "false"),
+            ("renovate[bot]", ["renovate/github-action"], "false", "false"),
+            ("renovate[bot]", ["type/patch", "again"], "true", "true"),
+            ("renovate[bot]", [], "true", "false"),
+            ("someone", [], "false", "false"),
+        ):
+            self.output.write_text("")
+            env = dict(
+                os.environ,
+                GITHUB_REPOSITORY="sample/project",
+                PR="12",
+                PR_AUTHOR=author,
+                RERUN_LABEL="again",
+                UNGATED="type/digest|renovate/github-action",
+                GITHUB_OUTPUT=str(self.output),
+                FIXTURE=json.dumps({"labels": [{"name": label} for label in labels]}),
+            )
+            script = 'view_pr() { echo "$FIXTURE"; }\n' + step("Classify PR").replace(
+                "gh pr view ", "view_pr "
+            )
+            subprocess.run(
+                ["bash", "-e", "-c", script], env=env, check=True, capture_output=True
+            )
+            self.assertIn(f"gated={gated}\n", self.output.read_text())
+            self.assertIn(f"rerun={rerun}\n", self.output.read_text())
 
-def result(code):
-    return json.dumps([{"type": "result", "api_error_status": code}])
+    def test_missing_or_failed_never_passes(self):
+        for options in (
+            {"PREPARED": "failure"},
+            {"RESULT": "failure"},
+            {"RESULT": "cancelled"},
+            {"RESULT": "skipped"},
+            {"RESOLVED": "failure"},
+            {"RESOLVED": "skipped"},
+            {"DECISION": ""},
+            {"DECISION": "unknown #7"},
+            {"MODE": "reuse", "RESULT": "skipped", "RERUN": "true"},
+        ):
+            with self.subTest(options=options):
+                self.assertEqual(self.statuses(**options), ["pending", "failure"])
+                self.assertIn("No current verdict", self.log.read_text())
+                self.assertNotIn("consume", self.output.read_text())
+                self.assertNotIn("#7", self.log.read_text())
 
+    def test_fresh_cached_and_forced(self):
+        for decision, state in (("safe", "success"), ("changes", "failure")):
+            for options in (
+                {},
+                {"MODE": "reuse", "RESULT": "skipped"},
+                {"RERUN": "true"},
+            ):
+                self.assertEqual(
+                    self.statuses(DECISION=decision, **options), ["pending", state]
+                )
+                self.assertEqual(
+                    "consume=true" in self.output.read_text(),
+                    bool(options.get("RERUN")),
+                )
 
-def test_only_final_numeric_server_errors_pass_without_a_verdict(tmp_path):
-    for code in (None, 429, 499, "503", 502.5, 600):
-        assert statuses(tmp_path, result(code)) == ["pending", "failure"]
-    for code in (500, 503, 599):
-        assert statuses(tmp_path, result(code)) == ["pending", "success"]
-    turns = {"type": "result", "subtype": "error_max_turns"}
-    earlier = json.loads(result(503))
-    for data in ("", "{", "[]", json.dumps([turns]), json.dumps(earlier + [turns])):
-        assert statuses(tmp_path, data) == ["pending", "failure"]
-    assert statuses(tmp_path, result(503), RERUN="true") == ["pending", "failure"]
+    def test_opening_order_and_supersession(self):
+        names = WORKFLOW.split("      - name: ")
+        self.assertTrue(names[2].startswith("Mark gated review pending\n"))
+        self.assertEqual(self.statuses(GATED="false", RESULT="skipped"), ["success"])
+        waiting = ["pending", "pending"]
+        self.assertEqual(self.statuses(STALE="true", RESULT="skipped"), waiting)
+        self.assertEqual(self.statuses(LABEL="review-again"), waiting)
+        self.assertEqual(self.statuses(LATEST="18", RERUN="true"), ["pending"])
+        self.assertNotIn("consume", self.output.read_text())
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.statuses(FAIL_POST="true")
+        self.assertFalse(self.log.read_text())
 
+    def test_final_execution_record_only(self):
+        result = {"type": "result", "num_turns": 2, "result": "private text"}
+        error = dict(result, api_error_status=503)
+        for rows, valid in (
+            ([], False),
+            ([result, error], False),
+            ([result, dict(error, api_error_status=429)], False),
+            ([dict(result, is_error=True)], False),
+            ([error, result], True),
+        ):
+            execution = self.log.with_name("execution")
+            execution.write_text(json.dumps(rows))
+            self.output.write_text("")
+            env = dict(
+                os.environ,
+                EXEC_FILE=str(execution),
+                OUTCOME="success",
+                RAW='{"head":"value"}',
+                MODEL="model-1",
+                GITHUB_OUTPUT=str(self.output),
+            )
+            proc = subprocess.run(
+                ["bash", "-e", "-c", step("Collect verdict and usage")],
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode == 0, valid)
+            if valid:
+                verdict, usage = self.output.read_text().splitlines()
+                self.assertEqual(verdict, "verdict=" + env["RAW"])
+                data = json.loads(usage.removeprefix("usage="))
+                self.assertEqual(data["usage"], [2, 0, 0, 0, 0, 0, 0])
+                self.assertNotIn("private text", self.output.read_text())
+            else:
+                self.assertFalse(self.output.read_text())
 
-def test_cancellation_and_reopen(tmp_path):
-    review = {
-        "id": 5,
-        "user": {"login": "claude[bot]"},
-        "commit_id": "a" * 40,
-        "state": "APPROVED",
-        "submitted_at": "2025-01-02T00:00:00Z",
-    }
-    env = {"REVIEWS": json.dumps([[review]]), "STARTED": "2025-01-01T00:00:00Z"}
-    assert statuses(tmp_path, **env) == ["pending", "success"]
-    assert statuses(tmp_path, LATEST="18", **env) == ["pending"]
-    for forced in ("true", "false"):
-        assert statuses(
-            tmp_path, result(503), RERUN=forced, CLAUDE_OUTCOME="cancelled", **env
-        ) == ["pending"]
-    assert statuses(tmp_path, LABEL="review-again", **env) == ["pending", "pending"]
-    assert statuses(tmp_path, CLAUDE_OUTCOME="skipped", **env) == ["pending", "failure"]
+    def test_transport_rejects_large_or_multiline_data(self):
+        for raw in ("", "a" * 65537, "a\rx", "a\nusage=fake"):
+            env = dict(os.environ, OUTCOME="success", RAW=raw)
+            process = subprocess.run(
+                ["bash", "-e", "-c", step("Collect verdict and usage")],
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(process.returncode, 1)
+            self.assertFalse(process.stderr)
 
-
-def test_opening_order_and_pass_through(tmp_path):
-    workflow = WORKFLOW.read_text()
-    names = workflow.split("      - name: ")
-    assert names[2].startswith("Mark gated review pending\n")
-    assert "if: steps.gate.outputs.gated == 'true'\n" in names[2]
-    assert statuses(tmp_path, GATED="false") == ["success"]
-    assert statuses(tmp_path, WF_STALE="true") == ["pending", "pending"]
-    try:
-        statuses(tmp_path, FAIL_POST="true")
-    except subprocess.CalledProcessError:
-        assert (tmp_path / "states").read_text() == ""
-    else:
-        raise AssertionError("failed to open pending status")
+    def test_permissions_inputs_and_output_boundary(self):
+        before, rest = WORKFLOW.split("\n  review:\n")
+        review, publish = rest.split("\n  publish:\n")
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", before)
+        self.assertIn("if: needs.prepare.outputs.mode == 'fresh'", review)
+        self.assertIn("contents: read\n      pull-requests: read", review)
+        self.assertIn("github_token: ${{ github.token }}", review)
+        self.assertNotIn(": write", review)
+        self.assertNotIn("id-token:", WORKFLOW)
+        self.assertNotIn("gh pr review", WORKFLOW)
+        self.assertNotIn("/reviews", WORKFLOW)
+        self.assertNotIn("show_full_output: true", WORKFLOW)
+        tools = review.split("--allowedTools ")[1].splitlines()[0]
+        for command in ("gh api", "curl", "git ", "comment", "review:", "mcp__"):
+            self.assertNotIn(command, tools)
+        schema = json.loads(review.split("--json-schema '")[1].split("'")[0])
+        self.assertEqual(set(schema["required"]), {"head", "verdict", "comment"})
+        self.assertFalse(schema["additionalProperties"])
+        self.assertIn("steps.claude.outputs.structured_output", review)
+        self.assertIn("needs: [prepare, review]", publish)
+        self.assertIn("if: always()", publish)
+        self.assertIn("runs-on: ubuntu-latest", publish)
+        self.assertIn("pull-requests: write\n      statuses: write", publish)
+        self.assertIn("RESULT: ${{ needs.review.result }}", publish)
+        self.assertIn("SHA: ${{ github.event.pull_request.head.sha }}", publish)
+        self.assertIn("WORKFLOW_SHA: ${{ job.workflow_sha }}", publish)
+        for forbidden in (" uses:", "checkout", "contents:", "secrets.", "fromJSON"):
+            self.assertNotIn(forbidden, publish)
+        for name in ("verdict", "usage"):
+            output = "needs.review.outputs." + name
+            self.assertEqual(publish.count(output), 1)
+            self.assertIn(f"{name.upper()}: " + "${{ " + output + " }}", publish)

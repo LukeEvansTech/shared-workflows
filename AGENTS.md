@@ -49,13 +49,17 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 
 - Owns the mechanism AND the generic two-thirds of the review prompt. Callers pass `blast-regex` + `forbidden-commands` and keep a `.github/renovate-review-context.md`; everything else is here.
 - **The context file is read from the PR's BASE commit**, not the checked-out head. It is part of the reviewer's instructions, so reading it from the head would let a PR rewrite the rules it is about to be judged by. Consequence: edits to a context file only take effect once merged.
-- **Fail-closed vs fail-open is the whole design.** Every regression in this workflow's history has been a case that was wrongly on the fail-open path. Which errors block and which pass: `README.md` § Failure modes; read it before touching error handling.
-- **`scripts/report-claude-usage.sh`** writes the sticky usage comment and the hidden diff
-  fingerprint that lets the next run skip a redundant (paid) review. It must NOT store a
-  fingerprint for a run that errored — an API-error result still has a result record, and
-  storing its fingerprint makes the next run skip Claude on the strength of a review that never
-  happened. Guarded by the `api_error_status` check at the top.
-- The reusable checks itself out at `job.workflow_sha` to run that script, for the same version-locking reason as the drift check — and does so AFTER the review step so the reviewer never globs `.shared-workflows/`.
+- Keep the jobs separate. Preparation opens the pending status and examines the base
+  checkout. Analysis gets only read permissions and an explicit workflow token. Publication
+  uses a fresh hosted runner and checks out nothing. Only analysis takes the caller's runner.
+- **`scripts/review_verdict.py`** runs at `job.workflow_sha` in both hosted jobs. Keep the
+  event diff fingerprint, run reservation, selected comment and status checks together.
+  Reuse only the current bot comment with a matching fingerprint, never a PR approval or
+  the free text of the findings. Keep `pr-reviews` in sync with the comment format.
+- Analysis returns `head`, `verdict` (`safe` or `changes`) and `comment` as JSON. Validate
+  these fields and the bounded usage counters again on the publisher. A failed job,
+  missing verdict, changed comment or failed comment update must block the check.
+  Exercise these paths in `scripts/test_review_cache.py` and `scripts/test_review_status.py`.
 - **`scripts/review-lookup.sh`** is the reviewer's helper for release notes, upstream files and
   history. The workflow fetches it at `job.workflow_sha` into `RUNNER_TEMP` before the review. Its
   subcommands use fixed read-only commands and take plain values, no options. When the
@@ -63,18 +67,8 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
   `scripts/test_review_lookup.py`); do not add a general command such as `gh api`, `git log` or
   `curl` to `--allowedTools`. Any command the prompt names must be on that list.
 - `anthropics/claude-code-action` is pinned here, so Renovate bumps it once instead of four times.
-- **No run may end without a verdict or an explicit non-verdict.** The status step reads only
-  verdicts posted against the current head unless the fingerprint matched, so a reviewer that
-  stays silent blocks the PR for good. The prompt's pre-check therefore always submits a review:
-  when an earlier review covered the same versions (only a rebase or a digest re-pin of the
-  same tag since) it re-submits that verdict, a digest-only change under an unchanged tag with
-  no earlier review is approved, and anything else gets a full review.
-- **The `renovate-review/rerun` label and the stale-caller rebase path** are specified in
-  `README.md` § Forcing a fresh review and § Out-of-date caller workflow; read them before
-  changing either. The review action can also refuse to start on a head whose workflow copy
-  matches `main`: the action then succeeds without an execution file, and the status step
-  fails the PR with "did not start" unless a verdict already exists or the run was a forced
-  re-review.
+- Keep the `renovate-review/rerun` label until the run publishes a fresh verdict.
+  See `README.md` for caller permissions, stale workflows and failure handling.
 
 ### The "zensical docs standard" + drift check
 

@@ -6,6 +6,7 @@ the network. The history lookups run real Git in a throwaway repository.
 
 import json
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -43,9 +44,15 @@ def _lookup(tmp_path):
         encoding="utf-8",
     )
     stub.chmod(0o755)
+    script = tmp_path / SCRIPT.name
+    script.write_text(
+        SCRIPT.read_text().replace(
+            "gh api --method", f"{shlex.quote(str(stub))} api --method"
+        ),
+        encoding="utf-8",
+    )
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GH_CALLS": str(calls),
         "GH_RESPONSE": str(response),
         "GITHUB_REPOSITORY": "octo/demo",
@@ -53,7 +60,7 @@ def _lookup(tmp_path):
 
     def run(*args, cwd=tmp_path):
         result = subprocess.run(
-            ["bash", str(SCRIPT), *args],
+            ["bash", str(script), *args],
             capture_output=True,
             text=True,
             env=env,
@@ -68,7 +75,7 @@ def _lookup(tmp_path):
 @pytest.mark.parametrize(
     "args, endpoint",
     [
-        (["pr-reviews", "12"], "repos/octo/demo/pulls/12/reviews"),
+        (["pr-reviews", "12"], "repos/octo/demo/issues/12/comments"),
         (
             ["pr-changes", SHA_A, SHA_B],
             f"repos/octo/demo/compare/{SHA_A}...{SHA_B}",
@@ -87,7 +94,9 @@ def _lookup(tmp_path):
         (["issues", "org/app", "v1.2.0"], "search/issues"),
     ],
 )
-def test_small_lookups_use_one_fixed_get(lookup, args, endpoint):
+def test_small_lookups_use_one_fixed_get(lookup, args, endpoint, tmp_path):
+    if args[0] == "pr-reviews":
+        (tmp_path / "response").write_text("[[]]", encoding="utf-8")
     result, calls = lookup(*args)
     assert result.returncode == 0, result.stderr
     assert calls[:3] == ["api", "--method", "GET"]
@@ -127,6 +136,27 @@ def test_anything_but_the_expected_arguments_is_refused(lookup, args):
     result, calls = lookup(*args)
     assert result.returncode == 2
     assert not calls
+
+
+def test_previous_workflow_comment(lookup, tmp_path):
+    marker = "<!-- claude-renovate-usage -->"
+    bot = {"login": "github-actions[bot]"}
+    prior = f"Previous result: changes at `{SHA_A}`"
+    slot = f"{marker}\n<!-- review-run:12:1 -->\nNo current verdict.\n\n{prior}"
+    record = f"<!-- renovate-verdict:11:1 changes {SHA_A} {'a' * 64} -->"
+    current = f"{marker}\n{record}\n**Verdict**: Changes required before merge"
+    current += f"\n\nReviewed commit `{SHA_A}`"
+    for start in (slot, current):
+        row = {"user": bot, "body": start + "\n\n```text\nNotes\n```"}
+        older = {"user": bot, "body": start.replace("changes", "safe")}
+        other = dict(older, user={"login": "someone"})
+        pages = [[older], [row, other]]
+        (tmp_path / "response").write_text(json.dumps(pages), encoding="utf-8")
+        result, calls = lookup("pr-reviews", "12")
+        assert result.returncode == 0, result.stderr
+        assert "--paginate" in calls and "--slurp" in calls
+        assert result.stdout.startswith(f"=== changes commit_id={SHA_A}\n")
+        assert "Notes" in result.stdout and "safe" not in result.stdout
 
 
 def test_releases_span_pages(lookup, tmp_path):

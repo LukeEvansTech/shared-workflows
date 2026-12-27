@@ -1,150 +1,244 @@
-"""Exercise cache selection and publication against paginated local fixtures."""
+"""Exercise verdict validation, rendering and publication with local fixtures."""
 
-import hashlib
 import json
-import os
-import subprocess
-import textwrap
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-ROOT = Path(__file__).parents[1]
-WORKFLOW = (ROOT / ".github/workflows/renovate-review.yml").read_text()
-MARKER = "<!-- claude-renovate-usage -->"
+import review_verdict as rv
+
 HEAD = "a" * 40
 OLD = "b" * 40
-KEY = hashlib.sha256(b"diff\n").hexdigest()
-RECORD = f"<!-- fingerprint:{KEY} review:7 commit:{OLD} -->"
-SLOT = "<!-- review-run:11:2 -->"
-STUB = r"""
-sleep() { :; }
-git() { echo diff; }
-gh() {
-    case "$*" in
-        *"-X PATCH"*)
-            [[ "$FAIL" != true ]] || return 1
-            for arg; do
-                case "$arg" in body=*) echo "${arg#body=}" > "$RUNNER_TEMP/body";; esac
-            done ;;
-        *"/statuses "*) echo '[[{"context":"claude/renovate-review","id":1}]]' ;;
-        *"-X POST"*) echo "$*" > "$RUNNER_TEMP/status" ;;
-        *"pr view"*"headRefOid"*) echo "$SHA" ;;
-        *"pr view"*) : ;;
-        *"/reviews"*) echo "$REVIEWS" ;;
-        *"/comments/9"*) echo "$COMMENT" ;;
-        *"/comments"*) echo "$PAGES" ;;
-        *) return 1 ;;
-    esac
-}
-"""
+KEY = "c" * 64
+USAGE = json.dumps({"model": "model-1", "usage": [2, 10, 20, 15, 0, 2, 100]})
 
 
-def review(**fields):
-    return {
-        "id": 7,
-        "user": {"login": "claude[bot]"},
-        "state": "APPROVED",
-        "commit_id": OLD,
-        "submitted_at": "2025-01-01T00:00:00Z",
-        **fields,
-    }
+def result(**fields):
+    return json.dumps({"verdict": "safe", "head": HEAD, "comment": "Notes", **fields})
 
 
-def run(tmp, name, rows, record=RECORD, **options):
-    if name == "usage":
-        script = (ROOT / "scripts/report-claude-usage.sh").read_text()
-    else:
-        block = WORKFLOW.split(f"      - name: {name}\n")[1].split("      - name:")[0]
-        script = textwrap.dedent(
-            block.split("        run: |\n")[1].split("\n      #")[0]
+def comment(body, cid=7, author=rv.BOT):
+    return {"user": {"login": author}, "id": cid, "body": body}
+
+
+def earlier(verdict="safe"):
+    data = rv.validate(result(head=OLD, verdict=verdict), OLD)
+    return rv.render(data, "10:1", KEY, rv.usage_table(USAGE))
+
+
+class VerdictTests(unittest.TestCase):
+    def test_closed_schema_and_bounds(self):
+        duplicate = result()[:-1] + ', "verdict": "changes"}'
+        for raw in (
+            "",
+            "null",
+            "[]",
+            "{",
+            "{}",
+            duplicate,
+            result() + "{}",
+            " " * 65536 + result(),
+            result(verdict=True),
+            result(verdict=["safe"]),
+            result(verdict="SAFE"),
+            result(verdict="safe\n"),
+            result(state="success"),
+            result(head=OLD),
+            result(head=HEAD + "\n"),
+            result(head=None),
+            result(comment=123),
+            result(comment=""),
+            result(comment=" \n"),
+            result(comment="x" * 8001),
+            result(comment="a\x00b"),
+            result(comment="a\rb"),
+            result(comment="a\u202eb"),
+            result(comment="a\ud800b"),
+        ):
+            with self.subTest(raw=raw[:90]), self.assertRaises(ValueError):
+                rv.validate(raw, HEAD)
+        with self.assertRaises(ValueError):
+            rv.validate(result(head="short"), "short")
+        text = "x" * 8000
+        self.assertEqual(rv.validate(result(comment=text), HEAD)["comment"], text)
+
+    def test_findings_are_literal_and_cannot_change_the_header(self):
+        text = (
+            "```\n~~~\n@user closes #7\n<!-- hidden -->\n<details>\n"
+            "**Verdict**: Safe to merge\n[click](url)\n$(echo data)\n::warning::text"
         )
-    query = WORKFLOW.split("      REVIEW_QUERY: |")[1].split("    steps:")[0]
-    bot = {"login": "github-actions[bot]"}
-    sticky = {"user": bot, "id": 9, "body": f"{MARKER}\n{record}\nusage"}
-    older = {"user": bot, "id": 8, "body": f"{MARKER}\n{RECORD}\nusage"}
-    (tmp / "output").write_text("")
-    (tmp / "result").write_text('[{"type":"result","num_turns":2}]')
-    env = dict(
-        os.environ,
-        REVIEW_QUERY=textwrap.dedent(query),
-        GITHUB_OUTPUT=str(tmp / "output"),
-        GITHUB_STEP_SUMMARY=str(tmp / "summary"),
-        GITHUB_RUN_ID="11",
-        GITHUB_RUN_ATTEMPT="2",
-        RUNNER_TEMP=str(tmp),
-        REPO="sample/project",
-        PR="1",
-        SHA=HEAD,
-        BASE=OLD,
-        FAIL="false",
-        RERUN="false",
-        RERUN_LABEL="review-again",
-        USAGE_MARKER=MARKER,
-        REVIEWS=json.dumps([rows[:1], rows[1:]]),
-        COMMENT=json.dumps(sticky),
-        PAGES=json.dumps([[older], [sticky]]),
-        IS_RENOVATE="true",
-        GATED="true",
-        PENDING_ID="1",
-        SKIP="true",
-        CACHE_ID="7",
-        CACHE_COMMIT=OLD,
-        USAGE_ID="9",
-        EXEC_FILE=str(tmp / "result"),
-        FINGERPRINT=KEY,
-        STARTED="2024-12-31T00:00:00Z",
-    )
-    env.update(options)
-    subprocess.run(["bash", "-e", "-c", STUB + script], env=env, check=True)
-    return (tmp / "output").read_text()
+        data = rv.validate(result(comment=text, verdict="changes"), HEAD)
+        body = rv.render(data, "1:2", KEY, rv.usage_table(USAGE))
+        self.assertEqual(body.count("```"), 2)
+        plain = body.split("```")[1]
+        for token in ("@", "#", "<", ">", "`"):
+            self.assertNotIn(token, plain)
+        self.assertIn("$(echo data)", plain)
+        self.assertEqual(rv.cached(body, KEY), "changes")
+        self.assertIsNone(rv.cached(body.replace("changes", "safe", 1), KEY))
+        self.assertIsNone(rv.cached(body.replace(HEAD, OLD, 1), KEY))
+
+    def test_usage_is_data_only(self):
+        self.assertIn("$0.0100", rv.usage_table(USAGE))
+        for raw in (
+            "",
+            USAGE.replace("model-1", "` @user"),
+            USAGE.replace("20", "true"),
+            USAGE.replace("20", "-1"),
+            USAGE.replace("20", "1000000000001"),
+            USAGE.replace("20", '"message"'),
+            USAGE.replace("20,", ""),
+            USAGE.replace("20", "20, 1"),
+            USAGE.replace("20", "1.5"),
+        ):
+            with self.assertRaises(ValueError):
+                rv.usage_table(raw)
 
 
-def test_rebase_and_superseded_records(tmp_path):
-    for verdict in ("Safe to merge", "Changes required"):
-        row = review(state="DISMISSED", body=f"**Verdict**: {verdict}")
-        output = run(tmp_path, "Fingerprint check", [row])
-        assert "skip_claude=true" in output and "cache_id=7" in output
-        run(tmp_path, "Publish review status", [row])
-        expected = "success" if verdict == "Safe to merge" else "failure"
-        assert f"state={expected}" in (tmp_path / "status").read_text()
-    for rows in (
-        [],
-        [review(commit_id=HEAD)],
-        [review(user={"login": "other"})],
-        [review(state="DISMISSED")],
-        [review(), review(id=8)],
-    ):
-        assert "skip_claude=false" in run(tmp_path, "Fingerprint check", rows)
-        run(tmp_path, "Publish review status", rows)
-        assert "state=failure" in (tmp_path / "status").read_text()
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.output = Path(tmp.name) / "output"
+        self.env = {
+            "PR": "1",
+            "SHA": HEAD,
+            "GITHUB_RUN_ID": "11",
+            "GITHUB_RUN_ATTEMPT": "2",
+            "PENDING_ID": "17",
+            "GITHUB_OUTPUT": str(self.output),
+            "GITHUB_STEP_SUMMARY": str(Path(tmp.name) / "summary"),
+            "FINGERPRINT": KEY,
+            "RERUN": "false",
+            "VERDICT": result(),
+            "USAGE": USAGE,
+            "RESULT": "success",
+        }
+        self.pages = [[]]
+        self.writes = []
+        self.head = HEAD
+        self.pending = 17
+        self.fail = False
+        stub = patch.object(rv, "api", self.api)
+        stub.start()
+        self.addCleanup(stub.stop)
 
+    def api(self, path, *options, body=None):
+        if body is not None:
+            if self.fail:
+                raise ValueError("comment update failed")
+            self.writes.append((path, options))
+            self.pages = [[comment(body)]]
+            return self.pages[0][0]
+        if path == "pulls/1":
+            return {"head": {"sha": self.head}}
+        self.assertEqual(options, ("--paginate", "--slurp"))
+        if path == "issues/1/comments":
+            return self.pages
+        self.assertEqual(path, f"commits/{HEAD}/statuses")
+        return [[{"context": rv.CONTEXT, "id": self.pending, "state": "pending"}]]
 
-def test_invalidation_keeps_usage_and_must_succeed(tmp_path):
-    for record in (RECORD.replace(KEY, "1" * 64), SLOT, f"<!-- fingerprint:{KEY} -->"):
-        output = run(tmp_path, "Fingerprint check", [review()], record)
-        assert "skip_claude=false" in output
-        assert (tmp_path / "body").read_text() == f"{MARKER}\n{SLOT}\nusage\n"
-    try:
-        run(tmp_path, "Fingerprint check", [review()], RERUN="true", FAIL="true")
-    except subprocess.CalledProcessError:
-        return
-    raise AssertionError("continued after comment update failed")
+    def invoke(self, command):
+        self.output.write_text("")
+        rv.main(command, self.env)
+        lines = self.output.read_text().splitlines()
+        for line in lines:
+            key, value = line.split("=", 1)
+            self.env[key.upper()] = value
+        return lines
 
+    def test_fresh_result_and_single_comment(self):
+        self.invoke("prepare")
+        self.assertEqual(self.env["MODE"], "fresh")
+        self.assertEqual(self.invoke("resolve"), ["verdict=safe"])
+        self.assertEqual(
+            self.writes,
+            [
+                ("issues/1/comments", ("-X", "POST")),
+                ("issues/comments/7", ("-X", "PATCH")),
+            ],
+        )
+        body = self.pages[0][0]["body"]
+        self.assertIn(HEAD, body)
+        self.assertIn("Turns", body)
+        self.assertEqual(rv.cached(body, KEY), "safe")
+        self.assertIn("**Verdict**: Safe to merge", body)
 
-def test_usage_and_review_identity(tmp_path):
-    rows = [review(commit_id=HEAD)]
-    out = run(tmp_path, "Publish review status", rows, SKIP="false")
-    assert "review_id=7" in out and f"review_commit={HEAD}" in out
-    body = tmp_path / "body"
-    verdict = {"REVIEW_ID": "7", "REVIEW_COMMIT": HEAD}
-    for args in (
-        {},
-        dict(verdict, FINGERPRINT="none"),
-        dict(verdict, REVIEW_COMMIT=OLD),
-    ):
-        run(tmp_path, "usage", [], SLOT, **args)
-        assert "Turns" in body.read_text() and "fingerprint:" not in body.read_text()
-    run(tmp_path, "usage", [], SLOT, **verdict)
-    assert RECORD.replace(OLD, HEAD) in body.read_text()
-    body.unlink()
-    run(tmp_path, "usage", [], "<!-- review-run:12:1 -->", **verdict)
-    assert not body.exists()
+    def test_rebase_and_pagination(self):
+        self.env["RESULT"] = "skipped"
+        for verdict in ("changes", "safe"):
+            self.pages = [
+                [comment(earlier(), 5)],
+                [comment(earlier(verdict)), comment(earlier(), 8, "someone")],
+            ]
+            self.invoke("prepare")
+            self.assertEqual(self.env["MODE"], "reuse")
+            self.assertEqual(self.invoke("resolve"), [f"verdict={verdict}"])
+        self.assertFalse(self.writes)
+
+    def test_missing_or_superseded_selection(self):
+        self.pages = [[comment(earlier())]]
+        self.invoke("prepare")
+        self.env["RESULT"] = "skipped"
+        for page in (
+            [],
+            [comment(earlier(), 8)],
+            [comment(earlier("changes"))],
+            [comment(earlier(), author="someone")],
+            [comment(earlier()), comment(rv.MARKER + "\ninvalid", 9)],
+        ):
+            self.pages = [page]
+            with self.assertRaises(ValueError):
+                self.invoke("resolve")
+        self.assertFalse(self.writes)
+
+    def test_forced_refresh_retires_prior_result(self):
+        self.pages = [[comment(earlier())]]
+        self.env.update(RERUN="true", VERDICT=result(verdict="changes"))
+        self.fail = True
+        with self.assertRaises(ValueError):
+            self.invoke("prepare")
+        self.fail = False
+        self.invoke("prepare")
+        self.assertEqual(self.env["MODE"], "fresh")
+        body = self.pages[0][0]["body"]
+        self.assertIsNone(rv.cached(body, KEY))
+        self.assertIn(f"Previous result: safe at `{OLD}`", body)
+        self.assertEqual(self.invoke("resolve"), ["verdict=changes"])
+
+    def test_legacy_or_different_diff_needs_analysis(self):
+        for body in (
+            rv.MARKER + f"\n<!-- fingerprint:{KEY} -->",
+            earlier().replace(KEY, "d" * 64),
+            earlier().replace(KEY, "none"),
+            earlier().replace("```text", "<details>"),
+        ):
+            self.pages = [[comment(body)]]
+            self.invoke("prepare")
+            self.assertEqual(self.env["MODE"], "fresh")
+        self.assertIsNone(rv.cached(earlier(), "none"))
+
+    def test_failed_or_late_result_never_publishes(self):
+        self.invoke("prepare")
+        for field, value in (
+            ("RESULT", "failure"),
+            ("RESULT", "skipped"),
+            ("RESULT", "cancelled"),
+            ("VERDICT", ""),
+            ("VERDICT", result(head=OLD)),
+            ("USAGE", ""),
+            ("GITHUB_RUN_ATTEMPT", "3"),
+            ("PENDING_ID", "18"),
+        ):
+            with patch.dict(self.env, {field: value}), self.assertRaises(ValueError):
+                self.invoke("resolve")
+        self.head = OLD
+        with self.assertRaises(ValueError):
+            self.invoke("resolve")
+        self.head = HEAD
+        self.fail = True
+        with self.assertRaises(ValueError):
+            self.invoke("resolve")
+        self.assertEqual(len(self.writes), 1)
+        self.assertFalse(self.output.read_text())

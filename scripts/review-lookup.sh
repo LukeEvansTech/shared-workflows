@@ -20,7 +20,7 @@ usage() {
 usage: review-lookup.sh <lookup> <arguments>
 
 This repository and pull request:
-  pr-reviews <pr number>                    earlier reviews by claude[bot], oldest first
+  pr-reviews <pr number>                    previous workflow verdict, if any
   pr-changes <old commit> <new commit>      files and patches between two commits (full SHAs)
   history <package>                         last 10 commits that mention the package
   show <commit>                             one commit with its patch
@@ -74,9 +74,16 @@ case "$lookup" in
 pr-reviews)
 	need 1 "$#"
 	check "pull request number" "$1" '[0-9]+'
-	get --paginate "repos/${GITHUB_REPOSITORY:?}/pulls/$1/reviews" --jq '
-		.[] | select(.user.login == "claude[bot]")
-		| "=== \(.state) submitted=\(.submitted_at) commit_id=\(.commit_id)\n\(.html_url)\n\(.body)\n"'
+	get --paginate --slurp "repos/${GITHUB_REPOSITORY:?}/issues/$1/comments" | jq -r '
+		[(add // [])[] | select(.user.login == "github-actions[bot]"
+		  and (.body | startswith("<!-- claude-renovate-usage -->\n")))]
+		| last | select(. != null) | .body | split("\n") as $lines
+		| if ($lines[1] | test("^<!-- review-run:[1-9][0-9]*:[1-9][0-9]* -->$")) then
+		    ($lines[4] // "" | capture("^Previous result: (?<verdict>safe|changes) at `(?<head>[a-f0-9]{40})`$"))
+		  else
+		    ($lines[1] | capture("^<!-- renovate-verdict:[1-9][0-9]*:[1-9][0-9]* (?<verdict>safe|changes) (?<head>[a-f0-9]{40}) ([a-f0-9]{64}|none) -->$"))
+		  end
+		| "=== \(.verdict) commit_id=\(.head)\n\($lines[7:] | join("\n"))"'
 	;;
 pr-changes)
 	need 2 "$#"

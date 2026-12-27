@@ -149,7 +149,7 @@ def test_caller_rollout(tmp_path):
     review = (ROOT / "templates/renovate-review.yml").read_text().replace("<SHA>", pin)
     (workflows / "review.yml").write_text(review)
     assert f"renovate-review.yml@{pin}" in review
-    assert "id-token: write" in review and "id-token:" not in WORKFLOW
+    assert "id-token:" not in review and "id-token:" not in WORKFLOW
     result = publish(tmp_path, "v1:ANSIBLE=Fail")
     assert result.returncode == 0
     assert "context=--> Linted: ANSIBLE" in result.stdout

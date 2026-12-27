@@ -127,9 +127,10 @@ Super-linter natively reads linter configs from the repository being linted. Dro
 
 ## renovate-review
 
-Claude reviews Renovate PRs for breaking changes and gates auto-merge through the `claude/renovate-review` commit status. The reusable owns the whole mechanism (classify → model tier → diff fingerprint → OAuth pre-flight → review → status → failure annotations) and the generic two-thirds of the review prompt. Callers supply only what is genuinely repo-specific.
-
-It replaced four hand-maintained ~700-line copies that had drifted apart twice in three weeks — once on 403 org-policy handling, once on 429 usage-limit handling. Fix things here, never in a caller.
+The required `claude/renovate-review` commit status gates Renovate auto-merge.
+Findings and usage appear in one pull request comment from `github-actions[bot]`.
+The workflow never submits a pull request approval or a request for changes.
+Callers can leave workflow approvals disabled.
 
 ### Minimal caller
 
@@ -154,7 +155,6 @@ jobs:
       contents: read
       pull-requests: write
       statuses: write
-      id-token: write
     uses: LukeEvansTech/shared-workflows/.github/workflows/renovate-review.yml@<SHA> # v1
     with:
       blast-regex: "doco-cd|traefik|garage"
@@ -183,61 +183,84 @@ missing or empty context file fails the review closed.
 | `max-turns`                  | number  | `60`                                                     | Turn ceiling for the reviewer                                                 |
 | `ungated-labels`             | string  | `type/digest\|renovate/github-action`                    | Renovate labels that skip review entirely                                     |
 | `rerun-label`                | string  | `renovate-review/rerun`                                  | PR label that forces a fresh review, then is removed                          |
-| `runner`                     | string  | `ubuntu-latest`                                          | Runner label to execute on                                                    |
-| `timeout-minutes`            | number  | `30`                                                     | Timeout can leave a pending check. Re-run to finish.                          |
+| `runner`                     | string  | `ubuntu-latest`                                          | Runner label for analysis only                                                |
+| `timeout-minutes`            | number  | `30`                                                     | Analysis timeout in minutes                                                   |
 
 Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty regular expression — an empty one would match every PR title, so the job fails loudly rather than silently mis-tiering every bump.
 
+### How a verdict reaches the pull request
+
+1. **Prepare** runs on `ubuntu-latest`. It classifies the PR, opens a pending
+   status for a gated update and checks the caller workflow from the base checkout.
+   It fingerprints the event diff and checks the newest workflow comment across
+   all pages. A matching fingerprint can reuse either verdict after a rebase.
+   Older usage-only comments require one fresh run. For fresh work this job
+   reserves the comment for the run and retires the previous cache entry.
+2. **Breaking Change Analysis** runs only for fresh work, on the caller's
+   `runner`. It gives the action the job's `contents: read` and
+   `pull-requests: read` workflow token. It returns a JSON verdict and a small
+   usage summary. The log shows the session summary.
+3. **Publish** uses a separate GitHub-hosted runner with `pull-requests: write`
+   and `statuses: write`. It checks out no code. It validates the event head,
+   the reserved comment, the pending status and the returned data. A fresh
+   result updates that comment with the verdict, reviewed commit, up to 8,000
+   characters of fenced findings, and usage. Reuse requires the exact selected
+   comment to still be current. A forced run consumes the label only after
+   publishing a fresh verdict.
+
+Both hosted jobs use the validator from this reusable's pinned commit. They use
+hosted minutes even when analysis runs on a self-hosted runner. When updating
+the caller pin, `id-token: write` can be removed. Keep the concurrency group,
+required status, secret and three permissions in the example.
+
 ### What the reviewer can run
 
-The reviewer reads the checkout, uses web search and web fetch, and has a fixed set of commands:
-`gh pr view`, `gh pr diff`, `gh pr review`, `gh issue view`, `gh release view`, `gh release list`,
-`gh repo view` and [`scripts/review-lookup.sh`](scripts/review-lookup.sh). The helper covers release
-notes over a version range, upstream files and commits, upstream issue search, and this
-repository's history; run it without arguments for the list. The run log shows a summary of the
-session, and the findings are in the pull request review.
-
-A context file cannot add a command to this list.
+Analysis reads the checkout and uses web search, web fetch, `gh pr view`,
+`gh pr diff`, `gh issue view`, `gh release view`, `gh release list`, `gh repo view`
+and [the lookup helper](scripts/review-lookup.sh). The helper reads the previous
+workflow verdict, release ranges, upstream files, commits, issues and local
+history. Run it without arguments for the list. A context file cannot add tools.
 
 ### Forcing a fresh review
 
 The review reuses its last verdict while the PR diff is unchanged, so a fix that lands on the
 base branch cannot clear an earlier "changes requested" by itself. Add the
 `renovate-review/rerun` label to the PR: the run it starts ignores the stored fingerprint and
-the earlier verdict, reviews from scratch, and removes the label. The label must exist in the
+the earlier verdict and starts from scratch. The label must exist in the
 calling repository, and the caller has to trigger on `labeled` (the snippet above does, and runs
 nothing for any other label).
 
 ### Out-of-date caller workflow
 
 Renovate rebases only on conflict here, so an older PR can carry a copy of the calling workflow
-that no longer matches the default branch, and the review action refuses to run under it. When
-the PR's copy differs from the base branch and the PR did not change it, the run ticks the
+that no longer matches the default branch. When the PR's copy differs from the base branch
+and the PR did not change it, the run ticks the
 Renovate rebase box in the PR body (nothing else in the body changes) and posts a `pending`
 status instead of a verdict. The rebase push starts the real review. It does not ask for a
 rebase when that could lose work: a commit not made by Renovate, a merge that is not a clean
 merge of the base branch, or a head that has moved since the run started. In those cases, and
-when the box is missing, it reviews as before and logs a warning. If the review action refuses
-to start anyway, the status says so rather than blaming the reviewer.
+when the box is missing, the workflow logs a warning and continues to the head check.
 
 ### Failure modes
 
 Every gated run posts pending after classification, including reopens. Only the
 run that still owns the pending status can finish it. Ungated updates pass through.
 
-| Gated review outcome                                                                  | Commit status                                      |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Cancelled or stopped before publication                                               | Pending until another run completes                |
-| Waiting for a rebase                                                                  | Pending                                            |
-| Invalid token, policy denial or confirmed rate limit                                  | Failure                                            |
-| Approval or request for changes, even before a later action error                     | Success or failure according to the verdict        |
-| Forced review without a verdict                                                       | Failure, with the rerun label retained             |
-| Ordinary failed review without a verdict and numeric HTTP 500–599 in its final result | Success with a manual review notice                |
-| Other missing verdict, including turn limit, timeout or missing result                | Failure if the status step runs, otherwise pending |
+| Gated outcome                                                | Commit status                       |
+| ------------------------------------------------------------ | ----------------------------------- |
+| Waiting for a rebase or a newer forced run                   | Pending                             |
+| Valid `safe` verdict, fresh or reused                        | Success                             |
+| Valid `changes` verdict, fresh or reused                     | Failure                             |
+| Failed prerequisite, failed analysis or missing result       | Failure                             |
+| Invalid data, changed selection or comment publication error | Failure                             |
+| Run stopped before it could publish the status               | Pending until another run completes |
+
+If a run fails, check its annotations and re-run **all jobs** so preparation
+opens a new pending status and reserves the comment for that attempt.
 
 ### Pinning and versions
 
-- Callers pin to `@v1` (major). Non-breaking changes propagate automatically.
+- Callers pin a full commit SHA and Renovate proposes updates when `v1` moves.
 - Breaking changes ship as `@v2` and require explicit caller bumps.
 - The internal `anthropics/claude-code-action` pin is bumped via Renovate here — one PR per release, no churn in caller repos.
 
