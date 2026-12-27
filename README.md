@@ -184,7 +184,7 @@ missing or empty context file fails the review closed.
 | `ungated-labels`             | string  | `type/digest\|renovate/github-action`                    | Renovate labels that skip review entirely                                     |
 | `rerun-label`                | string  | `renovate-review/rerun`                                  | PR label that forces a fresh review, then is removed                          |
 | `runner`                     | string  | `ubuntu-latest`                                          | Runner label to execute on                                                    |
-| `timeout-minutes`            | number  | `30`                                                     | Timeout can leave a pending check. Re-run to finish.                     |
+| `timeout-minutes`            | number  | `30`                                                     | Timeout can leave a pending check. Re-run to finish.                          |
 
 Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty regular expression — an empty one would match every PR title, so the job fails loudly rather than silently mis-tiering every bump.
 
@@ -214,15 +214,15 @@ to start anyway, the status says so rather than blaming the reviewer.
 Every gated run posts pending after classification, including reopens. Only the
 run that still owns the pending status can finish it. Ungated updates pass through.
 
-| Gated review outcome | Commit status |
-| --- | --- |
-| Cancelled or stopped before publication | Pending until another run completes |
-| Waiting for a rebase | Pending |
-| Invalid token, policy denial or confirmed rate limit | Failure |
-| Approval or request for changes, even before a later action error | Success or failure according to the verdict |
-| Forced review without a verdict | Failure, with the rerun label retained |
-| Ordinary failed review without a verdict and numeric HTTP 500–599 in its final result | Success with a manual review notice |
-| Other missing verdict, including turn limit, timeout or missing result | Failure if the status step runs, otherwise pending |
+| Gated review outcome                                                                  | Commit status                                      |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Cancelled or stopped before publication                                               | Pending until another run completes                |
+| Waiting for a rebase                                                                  | Pending                                            |
+| Invalid token, policy denial or confirmed rate limit                                  | Failure                                            |
+| Approval or request for changes, even before a later action error                     | Success or failure according to the verdict        |
+| Forced review without a verdict                                                       | Failure, with the rerun label retained             |
+| Ordinary failed review without a verdict and numeric HTTP 500–599 in its final result | Success with a manual review notice                |
+| Other missing verdict, including turn limit, timeout or missing result                | Failure if the status step runs, otherwise pending |
 
 ### Pinning and versions
 

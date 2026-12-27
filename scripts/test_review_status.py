@@ -32,11 +32,11 @@ def step(name):
     return textwrap.dedent(run.split("\n      #")[0])
 
 
-def statuses(tmp_path, result="", **options):
+def statuses(tmp_path, payload="", **options):
     log = tmp_path / "states"
     log.write_text("")
     execution = tmp_path / "result"
-    execution.write_text(result)
+    execution.write_text(payload)
     env = dict(
         os.environ,
         LOG=str(log),

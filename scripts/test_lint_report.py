@@ -120,7 +120,9 @@ def test_collection_caller_uses_split_jobs_before_review():
     assert "runs-on: ubuntu-latest" in report and "checkout" not in report
     assert "needs.lint.result == 'success'" in report
     assert "needs.lint.result == 'failure'" in report
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in report
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository" in report
+    )
     assert "github.event.pull_request.head.sha || github.sha" in report
     assert "PR: ${{ github.event.pull_request.number }}" in report
     assert "github.run_id" in report and "needs.lint.outputs.rows" in report

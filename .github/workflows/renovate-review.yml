@@ -1081,7 +1081,7 @@ jobs:
             if [[ "$FP_OUTCOME" == "failure" ]]; then
               echo "::error::Could not prepare the review cache"
             else
-              for attempt in 1 2 3; do
+              for _ in 1 2 3; do
                 if row=$(gh api "repos/$REPO/pulls/$PR/reviews" --paginate --slurp \
                   | jq -er "$REVIEW_QUERY"); then
                   IFS=$'\t' read -r resolved review_id review_commit <<< "$row"
@@ -1162,7 +1162,7 @@ jobs:
           # superseded.
           if [[ "$state" == "success" && "$GATED" == "true" && "$RERUN" != "true" ]]; then
             live="" ; looked=false
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if live=$(gh pr view "$PR" --json labels --jq '[.labels[].name] | join("\n")' 2>/dev/null); then
                 looked=true
                 break

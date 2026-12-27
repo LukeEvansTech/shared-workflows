@@ -54,7 +54,9 @@ def run(tmp, name, rows, record=RECORD, **options):
         script = (ROOT / "scripts/report-claude-usage.sh").read_text()
     else:
         block = WORKFLOW.split(f"      - name: {name}\n")[1].split("      - name:")[0]
-        script = textwrap.dedent(block.split("        run: |\n")[1].split("\n      #")[0])
+        script = textwrap.dedent(
+            block.split("        run: |\n")[1].split("\n      #")[0]
+        )
     query = WORKFLOW.split("      REVIEW_QUERY: |")[1].split("    steps:")[0]
     bot = {"login": "github-actions[bot]"}
     sticky = {"user": bot, "id": 9, "body": f"{MARKER}\n{record}\nusage"}
