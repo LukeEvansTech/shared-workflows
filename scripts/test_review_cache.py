@@ -80,6 +80,13 @@ class VerdictTests(unittest.TestCase):
         self.assertIsNone(rv.cached(body.replace("changes", "safe", 1), KEY))
         self.assertIsNone(rv.cached(body.replace(HEAD, OLD, 1), KEY))
 
+    def test_usage_bounds_survive_cache_round_trip(self):
+        for limit in (0, 1, 10**12 - 1, 10**12):
+            usage = json.dumps({"model": "m" * 128, "usage": [limit] * 7})
+            data = rv.validate(result(), HEAD)
+            body = rv.render(data, "1:2", KEY, rv.usage_table(usage))
+            self.assertEqual(rv.cached(body, KEY), "safe")
+
     def test_usage_is_data_only(self):
         self.assertIn("$0.0100", rv.usage_table(USAGE))
         for raw in (
@@ -120,14 +127,14 @@ class CacheTests(unittest.TestCase):
         self.writes = []
         self.head = HEAD
         self.pending = 17
-        self.fail = False
+        self.fail_write = False
         stub = patch.object(rv, "api", self.api)
         stub.start()
         self.addCleanup(stub.stop)
 
     def api(self, path, *options, body=None):
         if body is not None:
-            if self.fail:
+            if self.fail_write:
                 raise ValueError("comment update failed")
             self.writes.append((path, options))
             self.pages = [[comment(body)]]
@@ -197,10 +204,10 @@ class CacheTests(unittest.TestCase):
     def test_forced_refresh_retires_prior_result(self):
         self.pages = [[comment(earlier())]]
         self.env.update(RERUN="true", VERDICT=result(verdict="changes"))
-        self.fail = True
+        self.fail_write = True
         with self.assertRaises(ValueError):
             self.invoke("prepare")
-        self.fail = False
+        self.fail_write = False
         self.invoke("prepare")
         self.assertEqual(self.env["MODE"], "fresh")
         body = self.pages[0][0]["body"]
@@ -214,6 +221,9 @@ class CacheTests(unittest.TestCase):
             earlier().replace(KEY, "d" * 64),
             earlier().replace(KEY, "none"),
             earlier().replace("```text", "<details>"),
+            earlier().split("| Metric")[0],
+            earlier() + "\n" + earlier("changes"),
+            earlier().replace("$0.0100", "$0.0100 extra"),
         ):
             self.pages = [[comment(body)]]
             self.invoke("prepare")
@@ -238,7 +248,7 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.invoke("resolve")
         self.head = HEAD
-        self.fail = True
+        self.fail_write = True
         with self.assertRaises(ValueError):
             self.invoke("resolve")
         self.assertEqual(len(self.writes), 1)

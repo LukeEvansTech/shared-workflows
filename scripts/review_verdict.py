@@ -22,6 +22,22 @@ LABELS = {"safe": "Safe to merge", "changes": "Changes required before merge"}
 # A fixed fence, with no fence delimiters, mentions or references in its text.
 PLAIN = str.maketrans({"`": "ˋ", "@": "＠", "#": "＃", "<": "＜", ">": "＞"})
 
+# Match the complete usage table from usage_table, including its end. A
+# partial table or a second record must send this PR back through analysis.
+COUNT = r"(?:0|[1-9][0-9]{0,11}|1000000000000)"
+COST = r"(?:(?:0|[1-9][0-9]{0,7})\.[0-9]{4}|100000000\.0000)"
+USAGE_ROWS = re.compile(
+    r"\| Metric \| Value \|\n\|---\|---\|\n"
+    r"\| Model \| `[a-zA-Z0-9._:/-]{1,128}` \|\n"
+    rf"\| Turns \| {COUNT} \|\n"
+    rf"\| Duration \| {COUNT}s \|\n"
+    rf"\| Input tokens \| {COUNT} \|\n"
+    rf"\| Output tokens \| {COUNT} \|\n"
+    rf"\| Cache read \| {COUNT} \|\n"
+    rf"\| Cache create \| {COUNT} \|\n"
+    rf"\| Cost \(USD\) \| \${COST} \|"
+)
+
 
 def require(condition):
     if not condition:
@@ -115,8 +131,10 @@ def previous_result(body):
         "```text",
     ]:
         return None
-    text, fence, _ = lines[7].partition("\n```\n\n### Claude Review Usage\n")
-    if not fence or text != text.translate(PLAIN) or not valid_text(text):
+    text, fence, rows = lines[7].partition("\n```\n\n### Claude Review Usage\n")
+    if not fence or not USAGE_ROWS.fullmatch(rows):
+        return None
+    if text != text.translate(PLAIN) or not valid_text(text):
         return None
     return verdict, head, fingerprint, text
 
