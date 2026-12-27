@@ -1,6 +1,7 @@
 """Exercise verdict validation, rendering and publication with local fixtures."""
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,9 +99,9 @@ class VerdictTests(unittest.TestCase):
 
 class CacheTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.output = Path(tmp.name) / "output"
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.output = tmp / "output"
         self.env = {
             "PR": "1",
             "SHA": HEAD,
@@ -108,7 +109,7 @@ class CacheTests(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "2",
             "PENDING_ID": "17",
             "GITHUB_OUTPUT": str(self.output),
-            "GITHUB_STEP_SUMMARY": str(Path(tmp.name) / "summary"),
+            "GITHUB_STEP_SUMMARY": str(tmp / "summary"),
             "FINGERPRINT": KEY,
             "RERUN": "false",
             "VERDICT": result(),

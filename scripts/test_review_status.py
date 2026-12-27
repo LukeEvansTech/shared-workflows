@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -34,10 +35,10 @@ def step(name):
 
 class StatusTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.log = Path(tmp.name) / "states"
-        self.output = Path(tmp.name) / "outputs"
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.log = tmp / "states"
+        self.output = tmp / "outputs"
 
     def statuses(self, **options):
         self.log.write_text("")

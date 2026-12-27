@@ -46,7 +46,7 @@ def _lookup(tmp_path):
     stub.chmod(0o755)
     script = tmp_path / SCRIPT.name
     script.write_text(
-        SCRIPT.read_text().replace(
+        SCRIPT.read_text(encoding="utf-8").replace(
             "gh api --method", f"{shlex.quote(str(stub))} api --method"
         ),
         encoding="utf-8",

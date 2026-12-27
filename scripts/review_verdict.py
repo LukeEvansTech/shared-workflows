@@ -53,6 +53,11 @@ def validate(raw, head):
     return data
 
 
+def is_integer(value):
+    # JSON booleans are int subclasses in Python.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def usage_table(raw):
     require(len(raw) <= 512)
     data = json.loads(raw, object_pairs_hook=unique_object)
@@ -60,7 +65,7 @@ def usage_table(raw):
     model, usage = data["model"], data["usage"]
     require(isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,128}", model))
     require(isinstance(usage, list) and len(usage) == 7)
-    require(all(type(x) is int and 0 <= x <= 10**12 for x in usage))
+    require(all(is_integer(x) and 0 <= x <= 10**12 for x in usage))
     turns, seconds, inputs, outputs, reads, creates, cost = usage
     return (
         "### Claude Review Usage\n"
@@ -90,7 +95,7 @@ def latest(pages):
             if row["user"]["login"] == BOT and row["body"].startswith(MARKER + "\n"):
                 comment = row
     if comment is not None:
-        require(type(comment["id"]) is int and comment["id"] > 0)
+        require(is_integer(comment["id"]) and comment["id"] > 0)
     return comment
 
 
