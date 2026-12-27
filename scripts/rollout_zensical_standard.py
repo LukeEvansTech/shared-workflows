@@ -25,7 +25,7 @@ SHARED_WORKFLOWS_REPO = "LukeEvansTech/shared-workflows"
 # Configure Pages, which fails when Pages is disabled). resolve_publish_flags()
 # auto-applies the right defaults so an operator can't forget.
 from audit_zensical_standard import REPOS_BUILD_ONLY
-from zensical_drift import _strip_jsonc
+from jsonc_to_json import loads as load_config
 
 # Renovate config filenames: `.renovaterc.json5` is the house standard, with the
 # legacy `renovate.json` migrated away on next rollout.
@@ -263,12 +263,12 @@ def apply(repo: str, publish: bool, allow_no_pages: bool, dry_run: bool) -> None
 
 def _renovate(current: dict[str, str]) -> str:
     canonical_text = (TEMPLATES / RENOVATE_TARGET).read_text()
-    canonical = json.loads(_strip_jsonc(canonical_text))
+    canonical = load_config(canonical_text)
     existing_raw = current.get(RENOVATE_TARGET, current.get(RENOVATE_LEGACY))
     if existing_raw is None:
         return canonical_text
     try:
-        existing = json.loads(_strip_jsonc(existing_raw))
+        existing = load_config(existing_raw)
     except ValueError as exc:
         raise SystemExit("Cannot parse the existing Renovate config") from exc
     if not isinstance(existing, dict) or not isinstance(
