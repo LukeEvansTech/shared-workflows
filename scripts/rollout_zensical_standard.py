@@ -99,68 +99,92 @@ def render_template(name: str, sha: str, publish: bool, allow_no_pages: bool) ->
     return text
 
 
-def upsert_file(
-    repo: str, path: str, content: str, message: str, dry_run: bool
-) -> None:
-    r = gh(["api", f"repos/{repo}/contents/{path}"])
-    if r.returncode == 0:
-        existing = json.loads(r.stdout)
-        sha = existing["sha"]
-        current_text = base64.b64decode(existing["content"]).decode()
-        if current_text == content:
-            print(f"  {path}: NO-CHANGE")
-            return
-    else:
-        sha = None
-    if dry_run:
-        print(f"  {path}: WOULD WRITE ({'create' if sha is None else 'update'})")
-        return
-    new_b64 = base64.b64encode(content.encode()).decode()
-    api_args = [
-        "api",
-        "-X",
-        "PUT",
-        f"repos/{repo}/contents/{path}",
-        "-f",
-        f"message={message}",
-        "-f",
-        f"content={new_b64}",
-    ]
-    if sha:
-        api_args.extend(["-f", f"sha={sha}"])
-    r = gh(api_args)
-    if r.returncode == 0:
-        commit_sha = json.loads(r.stdout)["commit"]["sha"][:7]
-        print(f"  {path}: OK {commit_sha}")
-    else:
-        print(f"  {path}: FAIL — {r.stderr.strip()[:200]}", file=sys.stderr)
-        raise SystemExit(1)
+def _api(endpoint: str, payload: dict | None = None) -> dict:
+    args = ["api", endpoint]
+    if payload is not None:
+        args.extend(["--input", "-"])
+    result = gh(args, stdin=json.dumps(payload) if payload is not None else None)
+    if result.returncode:
+        raise SystemExit(
+            f"{endpoint} failed. Check permissions and the branch head before retrying."
+        )
+    response = json.loads(result.stdout)
+    if response.get("errors"):
+        raise SystemExit(
+            "GitHub rejected the request. Check the branch head before retrying."
+        )
+    return response
 
 
-def delete_file(repo: str, path: str, message: str, dry_run: bool) -> None:
-    r = gh(["api", f"repos/{repo}/contents/{path}"])
-    if r.returncode != 0:
-        return  # already absent
-    sha = json.loads(r.stdout)["sha"]
-    if dry_run:
-        print(f"  {path}: WOULD DELETE")
-        return
-    r = gh(
-        [
-            "api",
-            "-X",
-            "DELETE",
-            f"repos/{repo}/contents/{path}",
-            "-f",
-            f"message={message}",
-            "-f",
-            f"sha={sha}",
-        ]
+def _snapshot(repo: str) -> tuple[str, str, dict]:
+    """Only a complete tree at the observed head can establish absence."""
+    owner, name = repo.split("/")
+    response = _api(
+        "graphql",
+        {
+            "query": """query($owner: String!, $name: String!) {
+          repository(owner: $owner, name: $name) {
+            defaultBranchRef { id target { oid } }
+          }
+        }""",
+            "variables": {"owner": owner, "name": name},
+        },
     )
-    if r.returncode == 0:
-        print(f"  {path}: DELETED")
-    else:
-        print(f"  {path}: DELETE FAIL — {r.stderr.strip()[:200]}", file=sys.stderr)
+    ref = response["data"]["repository"]["defaultBranchRef"]
+    if not ref or not ref.get("id") or not ref.get("target", {}).get("oid"):
+        raise SystemExit(f"Cannot identify the default branch for {repo}")
+    head = ref["target"]["oid"]
+    tree = _api(f"repos/{repo}/git/trees/{head}?recursive=1")
+    if tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+        raise SystemExit(f"Incomplete tree for {repo} at {head}")
+    entries = {entry["path"]: entry for entry in tree["tree"]}
+    for directory in (".github", ".github/workflows"):
+        if directory in entries and entries[directory]["type"] != "tree":
+            raise SystemExit(f"Expected a directory at {directory}")
+    return ref["id"], head, entries
+
+
+def _read_blob(repo: str, entry: dict) -> str:
+    blob = _api(f"repos/{repo}/git/blobs/{entry['sha']}")
+    if blob["encoding"] != "base64" or blob["sha"] != entry["sha"]:
+        raise SystemExit(f"Unexpected blob for {entry['path']}")
+    raw = base64.b64decode("".join(blob["content"].split()), validate=True)
+    if len(raw) != entry["size"]:
+        raise SystemExit(f"Incomplete blob for {entry['path']}")
+    return raw.decode()
+
+
+def _commit(branch: str, head: str, writes: dict[str, str], deletes: list[str]) -> str:
+    """Apply replacements and removals together, or reject the entire stale plan."""
+    changes = {
+        "additions": [
+            {"path": path, "contents": base64.b64encode(text.encode()).decode()}
+            for path, text in writes.items()
+        ],
+        "deletions": [{"path": path} for path in deletes],
+    }
+    result = _api(
+        "graphql",
+        {
+            "query": """mutation($input: CreateCommitOnBranchInput!) {
+          createCommitOnBranch(input: $input) { commit { oid } }
+        }""",
+            "variables": {
+                "input": {
+                    "branch": {"id": branch},
+                    "expectedHeadOid": head,
+                    "message": {
+                        "headline": "ci: apply the shared docs, lint and Renovate standard"
+                    },
+                    "fileChanges": changes,
+                }
+            },
+        },
+    )
+    oid = result["data"]["createCommitOnBranch"]["commit"]["oid"]
+    if not oid:
+        raise SystemExit("GitHub did not confirm the rollout commit")
+    return oid
 
 
 SUPERSEDED_DEPLOY_WORKFLOWS = [
@@ -173,138 +197,74 @@ SUPERSEDED_LINT_WORKFLOWS = [
 ]
 
 
+OBSOLETE = SUPERSEDED_DEPLOY_WORKFLOWS + SUPERSEDED_LINT_WORKFLOWS + [RENOVATE_LEGACY]
+
+
 def apply(repo: str, publish: bool, allow_no_pages: bool, dry_run: bool) -> None:
     sha = get_v1_sha()
     print(f"shared-workflows v1 SHA: {sha}")
     print(
         f"Applying standard to {repo} (publish={publish}, allow_no_pages={allow_no_pages})"
     )
+    desired = {
+        f".github/workflows/{name}": render_template(name, sha, publish, allow_no_pages)
+        for name in ("docs.yml", "lint.yml", "docs-standard-check.yml")
+    }
+    for name in (".markdownlint.yml", ".editorconfig"):
+        desired[name] = (TEMPLATES / name).read_text()
 
-    for path in SUPERSEDED_DEPLOY_WORKFLOWS + SUPERSEDED_LINT_WORKFLOWS:
-        delete_file(
-            repo,
-            path,
-            "ci: remove superseded workflow (replaced by canonical docs.yml/lint.yml)",
-            dry_run,
-        )
+    branch, head, entries = _snapshot(repo)
+    for path in [*desired, RENOVATE_TARGET, *OBSOLETE]:
+        if path in entries and entries[path]["mode"] != "100644":
+            raise SystemExit(f"Unexpected file mode for {path}")
+    if RENOVATE_TARGET in entries and RENOVATE_LEGACY in entries:
+        raise SystemExit("Both Renovate configs exist. Reconcile them before rollout.")
 
-    upsert_file(
-        repo,
-        ".github/workflows/docs.yml",
-        render_template("docs.yml", sha, publish, allow_no_pages),
-        "ci(docs): adopt canonical docs workflow",
-        dry_run,
-    )
-    upsert_file(
-        repo,
-        ".github/workflows/lint.yml",
-        render_template("lint.yml", sha, publish, allow_no_pages),
-        "ci(lint): adopt canonical lint workflow",
-        dry_run,
-    )
-    upsert_file(
-        repo,
-        ".github/workflows/docs-standard-check.yml",
-        render_template("docs-standard-check.yml", sha, publish, allow_no_pages),
-        "ci(docs): adopt drift-check workflow",
-        dry_run,
-    )
-
-    upsert_file(
-        repo,
-        ".markdownlint.yml",
-        (TEMPLATES / ".markdownlint.yml").read_text(),
-        "chore: adopt canonical markdownlint config",
-        dry_run,
-    )
-
-    # Verbatim copy (no <SHA> placeholder), like .markdownlint.yml. Pins shell
-    # indent so super-linter's SHELL_SHFMT matches the fleet's 2-space scripts.
-    upsert_file(
-        repo,
-        ".editorconfig",
-        (TEMPLATES / ".editorconfig").read_text(),
-        "chore: adopt canonical .editorconfig (shfmt indent)",
-        dry_run,
-    )
-
-    update_renovate(repo, dry_run)
-
-
-def _read_remote_renovate(repo: str) -> tuple[str | None, str | None]:
-    """Return (path, raw_text) of the repo's Renovate config, preferring
-    `.renovaterc.json5` over the legacy `renovate.json`. (None, None) if absent."""
-    for path in (RENOVATE_TARGET, RENOVATE_LEGACY):
-        r = gh(["api", f"repos/{repo}/contents/{path}"])
-        if r.returncode == 0:
-            return path, base64.b64decode(json.loads(r.stdout)["content"]).decode()
-    return None, None
-
-
-def update_renovate(repo: str, dry_run: bool) -> None:
-    canonical_text = (TEMPLATES / RENOVATE_TARGET).read_text()
-    # Template is JSON5 (house idiom: unquoted keys); parse tolerantly.
-    canonical = json.loads(_strip_jsonc(canonical_text))
-    existing_path, existing_raw = _read_remote_renovate(repo)
-    if existing_raw is None:
-        # No config yet — write canonical verbatim
-        upsert_file(
-            repo,
-            RENOVATE_TARGET,
-            canonical_text,
-            "chore: add canonical .renovaterc.json5",
-            dry_run,
-        )
-        return
-    try:
-        existing = json.loads(existing_raw)
-    except json.JSONDecodeError:
-        try:
-            existing = json.loads(_strip_jsonc(existing_raw))
-        except json.JSONDecodeError:
+    current = {
+        path: _read_blob(repo, entries[path])
+        for path in [*desired, RENOVATE_TARGET, RENOVATE_LEGACY]
+        if path in entries
+    }
+    desired[RENOVATE_TARGET] = _renovate(current)
+    writes = {path: text for path, text in desired.items() if current.get(path) != text}
+    deletes = [path for path in OBSOLETE if path in entries]
+    for path in desired:
+        if path not in writes:
+            print(f"  {path}: NO-CHANGE")
+        elif dry_run:
             print(
-                f"  {existing_path}: BAILING — existing file is not parseable",
-                file=sys.stderr,
+                f"  {path}: WOULD WRITE ({'update' if path in entries else 'create'})"
             )
-            return
-    extends = existing.get("extends", [])
-    changed = False
-    for required in canonical["extends"]:
-        if required not in extends:
-            extends.append(required)
-            changed = True
-    existing["extends"] = extends
-    # A legacy renovate.json gets migrated to .renovaterc.json5 even when its
-    # extends are already conformant.
-    migrating = existing_path == RENOVATE_LEGACY
-    if not changed and not migrating:
-        print(f"  {existing_path}: NO-CHANGE")
-        return
-    # If the only keys are $schema + extends with values matching canonical, write canonical verbatim
-    # (the common case; avoids prettier formatting drift)
-    if (
-        set(existing.keys()) <= {"$schema", "extends"}
-        and existing.get("$schema") == canonical.get("$schema")
-        and existing["extends"] == canonical["extends"]
+    if dry_run:
+        for path in deletes:
+            print(f"  {path}: WOULD DELETE")
+    elif writes or deletes:
+        oid = _commit(branch, head, writes, deletes)
+        print(f"  OK {oid} ({len(writes)} written, {len(deletes)} removed)")
+
+
+def _renovate(current: dict[str, str]) -> str:
+    canonical_text = (TEMPLATES / RENOVATE_TARGET).read_text()
+    canonical = json.loads(_strip_jsonc(canonical_text))
+    existing_raw = current.get(RENOVATE_TARGET, current.get(RENOVATE_LEGACY))
+    if existing_raw is None:
+        return canonical_text
+    try:
+        existing = json.loads(_strip_jsonc(existing_raw))
+    except ValueError as exc:
+        raise SystemExit("Cannot parse the existing Renovate config") from exc
+    if not isinstance(existing, dict) or not isinstance(
+        existing.get("extends", []), list
     ):
-        new_content = canonical_text
-    else:
-        # Repo has custom keys — preserve them, format extends inline to match prettier
-        new_content = _format_renovate(existing)
-    upsert_file(
-        repo,
-        RENOVATE_TARGET,
-        new_content,
-        "chore(renovate): standardize on shared LukeEvansTech/renovate-config preset",
-        dry_run,
-    )
-    if migrating:
-        delete_file(
-            repo,
-            RENOVATE_LEGACY,
-            "chore(renovate): remove legacy renovate.json (renamed to .renovaterc.json5)",
-            dry_run,
-        )
+        raise SystemExit("Invalid Renovate config or extends list")
+    extends = existing.setdefault("extends", [])
+    missing = [item for item in canonical["extends"] if item not in extends]
+    if not missing and RENOVATE_TARGET in current:
+        return existing_raw
+    extends.extend(missing)
+    if existing == canonical:
+        return canonical_text
+    return _format_renovate(existing)
 
 
 def _format_renovate(data: dict) -> str:
