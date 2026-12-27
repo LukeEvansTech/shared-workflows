@@ -84,7 +84,9 @@ def render_template(name: str, sha: str, publish: bool, allow_no_pages: bool) ->
     text = (TEMPLATES / name).read_text()
     text = text.replace("<SHA>", sha)
     if name == "docs.yml" and not publish:
-        # Build-only override: replace the `with:` block
+        # The reusable build jobs only need the caller's read grant.
+        text = text.replace("      pages: write\n      id-token: write\n", "")
+        text = text.replace("build, then deploy to GitHub Pages.", "build only.")
         text = text.replace(
             "with:\n      publish: ${{ github.event_name != 'pull_request' }}",
             "with:\n      publish: false",
