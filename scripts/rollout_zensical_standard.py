@@ -99,20 +99,38 @@ def render_template(name: str, sha: str, publish: bool, allow_no_pages: bool) ->
     return text
 
 
+def _failure(endpoint: str, detail: str) -> SystemExit:
+    # A server message can echo submitted file contents. Report only known causes.
+    text = detail.lower()
+    for hint, reason in (
+        ("rate limit", "rate limit reached"),
+        ("rate_limited", "rate limit reached"),
+        ("expectedheadoid", "branch head changed"),
+        ("stale_data", "branch head changed"),
+        ("protected branch", "branch protection"),
+        ("workflow scope", "workflow permission required"),
+        ("forbidden", "access denied"),
+        ("http 403", "access denied"),
+        ("http 401", "authentication required"),
+        ("http 404", "resource not found or inaccessible"),
+    ):
+        if hint in text:
+            return SystemExit(f"{endpoint} failed ({reason})")
+    return SystemExit(
+        f"{endpoint} failed. Check permissions and the branch head before retrying."
+    )
+
+
 def _api(endpoint: str, payload: dict | None = None) -> dict:
     args = ["api", endpoint]
     if payload is not None:
         args.extend(["--input", "-"])
     result = gh(args, stdin=json.dumps(payload) if payload is not None else None)
     if result.returncode:
-        raise SystemExit(
-            f"{endpoint} failed. Check permissions and the branch head before retrying."
-        )
+        raise _failure(endpoint, result.stderr + result.stdout)
     response = json.loads(result.stdout)
     if response.get("errors"):
-        raise SystemExit(
-            "GitHub rejected the request. Check the branch head before retrying."
-        )
+        raise _failure(endpoint, json.dumps(response["errors"]))
     return response
 
 

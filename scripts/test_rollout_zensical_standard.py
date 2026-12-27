@@ -234,3 +234,34 @@ def test_cleanup_alone_is_a_checked_commit(monkeypatch):
     run_rollout()
     assert OLD not in repo.files
     assert repo.commits[-1]["fileChanges"]["additions"] == []
+
+
+def test_migration_keeps_comment_like_text_in_strict_json(monkeypatch):
+    strings = [
+        "https://example.org/key:",
+        "/* not a comment */, ]",
+        r"(?<value>\S+)//",
+        """a'b"c""",
+    ]
+    managers = [{"matchStrings": strings}]
+    repo = Repository(monkeypatch, {LEGACY: json.dumps({"customManagers": managers})})
+    run_rollout()
+    assert json.loads(repo.files[TARGET])["customManagers"] == managers
+    assert LEGACY not in repo.files
+
+
+def test_cli_write_failure_reports_cause_without_echoing_payload(monkeypatch):
+    repo = Repository(monkeypatch, {OLD: "keep"})
+
+    def reject(args, stdin=None):
+        if stdin and "mutation" in stdin:
+            return subprocess.CompletedProcess(
+                args, 1, "", "gh: private details (HTTP 403)"
+            )
+        return repo.request(args, stdin)
+
+    monkeypatch.setattr(rollout, "gh", reject)
+    with pytest.raises(SystemExit, match="access denied") as error:
+        run_rollout()
+    assert "private details" not in str(error.value)
+    assert repo.files == {OLD: "keep"}
