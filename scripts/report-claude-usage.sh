@@ -19,10 +19,9 @@
 #   PR           - PR number
 #   REPO         - owner/repo
 #   GH_TOKEN     - default GITHUB_TOKEN (github.token)
-#   FINGERPRINT  - sha256 of the reviewed PR diff; embedded as a hidden marker so
-#                  the next run can skip the Claude step when the diff is unchanged.
-#                  Only written here (after valid result data) so the fingerprint
-#                  is never stored for an errored/no-result run.
+#   USAGE_ID    - sticky comment reserved by this attempt
+#   FINGERPRINT - digest of the event diff
+#   REVIEW_ID, REVIEW_COMMIT, SHA - resolved verdict and event head
 
 set -u
 
@@ -78,20 +77,20 @@ EOF
 	printf '%s\n' "$table"
 } >>"$out"
 
-# Sticky PR comment as github-actions[bot] (best-effort; never fail job).
-# Upsert by hidden marker so Renovate rebase/sync re-runs update one comment
-# instead of spamming new ones.
-if [ -n "${PR:-}" ] && [ -n "${REPO:-}" ]; then
-	comment_body=$(printf '%s\n<!-- fingerprint:%s -->\n### Claude Review Usage\n%s' "$MARKER" "${FINGERPRINT:-}" "$table")
-	cid=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-		--jq "[.[] | select(.user.login==\"github-actions[bot]\" and (.body|startswith(\"$MARKER\")))] | last | .id // empty" \
-		2>&1 || true)
-	if [ -n "$cid" ] && [[ "$cid" =~ ^[0-9]+$ ]]; then
-		gh api -X PATCH "repos/$REPO/issues/comments/$cid" \
-			-f body="$comment_body" || true
-	else
-		echo "Usage comment cid lookup result: ${cid:-(empty)}"
-		gh api -X POST "repos/$REPO/issues/$PR/comments" \
-			-f body="$comment_body" || true
+# Only update the comment reserved by this attempt. Re-read it immediately
+# before publication so a later run can take over even on the same head.
+if [[ -n "${PR:-}" && -n "${REPO:-}" && "${USAGE_ID:-}" =~ ^[1-9][0-9]*$ ]]; then
+	cache=""
+	if [[ "${FINGERPRINT:-}" =~ ^[a-f0-9]{64}$ && "${REVIEW_ID:-}" =~ ^[1-9][0-9]*$ &&
+		"${REVIEW_COMMIT:-}" =~ ^[a-f0-9]{40}$ && "$REVIEW_COMMIT" == "${SHA:-}" ]]; then
+		cache="<!-- fingerprint:$FINGERPRINT review:$REVIEW_ID commit:$REVIEW_COMMIT -->"$'\n'
+	fi
+	body=$(printf '%s\n%s### Claude Review Usage\n%s' "$MARKER" "$cache" "$table")
+	run="<!-- review-run:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT -->"
+	path="repos/$REPO/issues/comments/$USAGE_ID"
+	if [[ "$(gh pr view "$PR" --repo "$REPO" --json headRefOid --jq .headRefOid)" == "${SHA:-}" ]] &&
+		gh api "$path" | jq -e --arg header "$MARKER"$'\n'"$run"$'\n' \
+			'.user.login == "github-actions[bot]" and (.body | startswith($header))' >/dev/null; then
+		gh api -X PATCH "$path" -f body="$body" >/dev/null || true
 	fi
 fi
