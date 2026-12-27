@@ -221,7 +221,7 @@ class CacheTests(unittest.TestCase):
             earlier().replace(KEY, "d" * 64),
             earlier().replace(KEY, "none"),
             earlier().replace("```text", "<details>"),
-            earlier().split("| Metric")[0],
+            earlier().split("| Metric", maxsplit=1)[0],
             earlier() + "\n" + earlier("changes"),
             earlier().replace("$0.0100", "$0.0100 extra"),
         ):
