@@ -8,5 +8,15 @@
       matchUpdateTypes: ["major"],
       labels: ["dependencies", "breaking"],
     },
+    {
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["major", "minor", "patch"],
+      minimumReleaseAge: "3 days",
+    },
+    {
+      // Include pins and digest changes even when there is no release date.
+      matchManagers: ["github-actions"],
+      dependencyDashboardApproval: true,
+    },
   ],
 }
