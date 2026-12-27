@@ -58,7 +58,7 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 - The reusable checks itself out at `job.workflow_sha` to run that script, for the same version-locking reason as the drift check — and does so AFTER the review step so the reviewer never globs `.shared-workflows/`.
 - **`scripts/review-lookup.sh`** is the reviewer's helper for release notes, upstream files and
   history. The workflow fetches it at `job.workflow_sha` into `RUNNER_TEMP` before the review. Its
-  subcommands run one fixed read-only command each and take plain values, no options. When the
+  subcommands use fixed read-only commands and take plain values, no options. When the
   prompt needs a new kind of lookup, add a subcommand (with a test in
   `scripts/test_review_lookup.py`); do not add a general command such as `gh api`, `git log` or
   `curl` to `--allowedTools`. Any command the prompt names must be on that list.

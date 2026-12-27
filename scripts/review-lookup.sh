@@ -4,7 +4,7 @@
 # Invoked by the reviewer session in .github/workflows/renovate-review.yml (the
 # reusable), which fetches this file at `job.workflow_sha` so it always matches
 # the pinned workflow. It is the one helper on that session's tool list: each
-# subcommand runs one fixed `gh api` GET or `git` command. Arguments are plain
+# subcommand uses fixed `gh api` GETs or a `git` command. Arguments are plain
 # values checked against a pattern, never options that are passed on. A new kind
 # of lookup is a new subcommand here, not a wider pattern.
 #
@@ -108,19 +108,23 @@ releases)
 	# The API lists newest first, so the wanted range starts at the new tag and
 	# stops before the old one. Releases of other lines published in between are
 	# included.
-	get "repos/$1/releases?per_page=100" | jq -r --arg old "$2" --arg new "$3" '
+	for page in 1 2 3; do
+		rows=$(get "repos/$1/releases?per_page=100&page=$page") || exit 1
+		printf '%s\n' "$rows"
+		if jq -e --arg old "$2" 'length < 100 or any(.[]; .tag_name == $old)' <<<"$rows" >/dev/null; then
+			break
+		fi
+	done | jq -rs --arg old "$2" --arg new "$3" '
 		def show: "=== \(.tag_name) (\(.published_at // "unpublished"))\(if .prerelease then " pre-release" else "" end)\n\(.html_url)\n\(.body // "")\n";
-		map(.tag_name) as $tags
+		add | map(.tag_name) as $tags
 		| ($tags | index($new)) as $first
 		| ($tags | index($old)) as $last
 		| if $first == null then
-			"No release tagged \($new) in the newest \(length). Newest tags: \($tags[:30] | join(", "))"
+			error("No release tagged \($new) in the newest \(length). Newest tags: \($tags[:30] | join(", ")). Use full review.")
 		elif $last == null then
-			"No release tagged \($old) in the newest \(length): showing up to 30 releases, ending at \($new).\n",
-			(.[$first:$first + 30][] | show)
+			(.[$first] | show), error("No release tagged \($old) in the newest \(length). Use full review.")
 		elif $last <= $first then
-			"\($old) is not older than \($new) in the release list: showing \($new) only.\n",
-			(.[$first] | show)
+			error("Release tags out of order. Use full review.")
 		else
 			(.[$first:$last][] | show)
 		end'

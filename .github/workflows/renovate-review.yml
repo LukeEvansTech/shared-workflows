@@ -935,7 +935,7 @@ jobs:
               - `${{ steps.lookup.outputs.cmd }} history <package>`: recent commits here that mention a package
               - `${{ steps.lookup.outputs.cmd }} show <sha>`: one commit of this repo with its patch
               - `${{ steps.lookup.outputs.cmd }} tags`: newest tags of this repo
-              - `${{ steps.lookup.outputs.cmd }} releases <org>/<repo> <old tag> <new tag>`: release notes for every release in the range
+              - `${{ steps.lookup.outputs.cmd }} releases <org>/<repo> <old tag> <new tag>`: release notes between both tags in the newest 300 releases
               - `${{ steps.lookup.outputs.cmd }} commits <org>/<repo> <old ref> <new ref>`: upstream commit subjects between two refs
               - `${{ steps.lookup.outputs.cmd }} list <org>/<repo> <ref> [<directory>]`: file names in an upstream directory
               - `${{ steps.lookup.outputs.cmd }} file <org>/<repo> <ref> <path>`: one upstream file, e.g. `CHANGELOG.md`
@@ -958,12 +958,13 @@ jobs:
             1. Analyze (step 1 below).
             2. Read the PR body for Renovate-embedded release notes. If present and covering the
               full old→new range, use them. Otherwise fetch the upstream releases for that range
-              with a single `releases` lookup.
+              with a single `releases` lookup. If it fails or the range is incomplete, switch to
+              full depth and check the missing releases before submitting a verdict.
             3. Grep/Read the repo files that reference this component (step 3 below).
             4. Submit verdict.
-            Skip the multi-source breadcrumb chase (CHANGELOG files, docs sites, commit history,
-            registry metadata, web search) and the upstream-issues search UNLESS the release notes
-            show breaking changes, deprecations, or security fixes — then escalate to full depth.
+            Use full depth for incomplete release notes, failed lookups, breaking changes,
+            deprecations, or security fixes. Otherwise skip the additional sources and
+            upstream issue search.
             Target: 5–7 turns.
 
             **full** — minor/major bump, chart upgrade, or high-blast-radius component:

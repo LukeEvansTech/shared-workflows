@@ -39,7 +39,7 @@ def _lookup(tmp_path):
     response.write_text(json.dumps(RELEASES), encoding="utf-8")
     stub = bin_dir / "gh"
     stub.write_text(
-        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >>"$GH_CALLS"\ncat "$GH_RESPONSE"\n',
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" >>"$GH_CALLS"\ncase "$*" in *"&page=2"*) cat "$GH_RESPONSE.2" ;; *) cat "$GH_RESPONSE" ;; esac\n',
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -75,7 +75,7 @@ def _lookup(tmp_path):
         ),
         (
             ["releases", "org/app", "v1.0.0", "v1.3.0"],
-            "repos/org/app/releases?per_page=100",
+            "repos/org/app/releases?per_page=100&page=1",
         ),
         (
             ["commits", "org/app", "chart/v1", "v2+build"],
@@ -87,7 +87,7 @@ def _lookup(tmp_path):
         (["issues", "org/app", "v1.2.0"], "search/issues"),
     ],
 )
-def test_each_api_lookup_is_one_fixed_get(lookup, args, endpoint):
+def test_small_lookups_use_one_fixed_get(lookup, args, endpoint):
     result, calls = lookup(*args)
     assert result.returncode == 0, result.stderr
     assert calls[:3] == ["api", "--method", "GET"]
@@ -129,6 +129,18 @@ def test_anything_but_the_expected_arguments_is_refused(lookup, args):
     assert not calls
 
 
+def test_releases_span_pages(lookup, tmp_path):
+    rows = [_release(f"v{i}") for i in range(102, 0, -1)]
+    (tmp_path / "response").write_text(json.dumps(rows[:100]), encoding="utf-8")
+    (tmp_path / "response.2").write_text(json.dumps(rows[100:]), encoding="utf-8")
+    result, calls = lookup("releases", "org/app", "v1", "v102")
+    assert result.returncode == 0, result.stderr
+    assert calls.count("api") == 2
+    assert result.stdout.count("notes for ") == 101
+    assert "notes for v2\n" in result.stdout
+    assert "notes for v1\n" not in result.stdout
+
+
 def test_releases_stop_before_the_old_version(lookup):
     result, _ = lookup("releases", "org/app", "v1.1.0", "v1.3.0")
     assert "notes for v1.3.0" in result.stdout
@@ -138,14 +150,15 @@ def test_releases_stop_before_the_old_version(lookup):
 
 def test_releases_name_the_known_tags_when_the_new_one_is_missing(lookup):
     result, _ = lookup("releases", "org/app", "v1.1.0", "1.3.0")
-    assert result.returncode == 0
-    assert "No release tagged 1.3.0" in result.stdout
-    assert "v1.3.0, v1.2.0" in result.stdout
+    assert result.returncode != 0
+    assert "No release tagged 1.3.0" in result.stderr
+    assert "v1.3.0, v1.2.0" in result.stderr
 
 
 def test_releases_still_show_the_new_one_when_the_old_is_missing(lookup):
     result, _ = lookup("releases", "org/app", "v0.1.0", "v1.2.0")
-    assert "No release tagged v0.1.0" in result.stdout
+    assert result.returncode != 0
+    assert "No release tagged v0.1.0" in result.stderr
     assert "notes for v1.2.0" in result.stdout
     assert "notes for v1.3.0" not in result.stdout
 
