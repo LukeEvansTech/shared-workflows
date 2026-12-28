@@ -84,7 +84,7 @@ Per-repo linter rule overrides go in the caller's `.github/linters/`; markdownli
 
 ## Commands
 
-No task runner, no `requirements.txt`. Scripts are Python 3 stdlib + the authenticated `gh` CLI.
+No task runner. The tests need `pytest` from `requirements/test.lock`. Scripts are Python 3 stdlib + the authenticated `gh` CLI.
 
 ```bash
 # Run the drift-check unit tests (fixtures: tests/fixtures/zensical/{good,bad-*})
@@ -130,9 +130,10 @@ python3 scripts/sync_markdownlint.py
 
 7. **`v1` is moved by CI, and only for the consumed surface.** `release-v1.yml`
    force-moves the annotated tag on any push to `main` touching
-   `.github/workflows/**`, `scripts/**` or `templates/**` — exactly what a pinned
-   caller executes or is compared against (`scripts/` runs from `job.workflow_sha`;
-   `templates/.markdownlint.yml` is compared at the pinned SHA). A documentation
+   `.github/workflows/**`, `scripts/**`, `templates/**` or `requirements/ansible.lock` —
+   exactly what a pinned caller executes, installs from or is compared against (`scripts/`
+   and the lock are read at `job.workflow_sha`; `templates/.markdownlint.yml` is compared
+   at the pinned SHA). A documentation
    commit therefore leaves the tag behind on purpose, and it is still byte-identical
    to `main` for every caller. **Add a path there if a new reusable starts reading one
    at `job.workflow_sha`**, or `v1` goes stale and Renovate rewrites caller pins
@@ -140,6 +141,11 @@ python3 scripts/sync_markdownlint.py
 
 8. **Caller pins are stamped from the `v1` tag, not `main` HEAD.**
    `scripts/lib.sh` and `rollout_zensical_standard.py` both resolve `v1`.
+
+9. **Python packages install from a lock.** Workflows here use `requirements/*.lock` with
+   `--require-hashes --only-binary :all:`. The one exception is a docs caller without a
+   `requirements.lock`. Change a version in the `.in` file and rebuild the lock with the
+   command in its header; `scripts/test_requirement_locks.py` checks that both agree.
 
 ## Where to look
 
