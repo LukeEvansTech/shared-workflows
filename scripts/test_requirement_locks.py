@@ -11,6 +11,9 @@ import subprocess
 import sys
 import textwrap
 import threading
+import venv
+import zipfile
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -20,6 +23,8 @@ ROOT = Path(__file__).parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
 LOCKS = sorted((ROOT / "requirements").glob("*.lock"))
 HASHED = "--require-hashes --only-binary :all: -r"
+# The docs environment already has pip, which must match the lock as well.
+DOCS_HASHED = f"--force-reinstall {HASHED}"
 PIN = re.compile(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", re.M)
 
 
@@ -131,9 +136,13 @@ def test_workflows_install_only_from_locks():
             if line.lstrip().startswith("#") or "pip install" not in line:
                 continue
             command = " ".join(line.split("pip install", 1)[1].split())
-            assert command.startswith(HASHED) or (
-                path.name == "zensical.yml" and command == "-r requirements.txt"
-            ), f"{path.name}: {line.strip()}"
+            if path.name == "zensical.yml":
+                good = (
+                    command.startswith(DOCS_HASHED) or command == "-r requirements.txt"
+                )
+            else:
+                good = command.startswith(HASHED)
+            assert good, f"{path.name}: {line.strip()}"
 
 
 def test_callers_folder_supplies_no_python_modules():
@@ -171,11 +180,14 @@ class Docs:  # pylint: disable=too-many-instance-attributes
             folder.mkdir()
         # The `python` of the new environment: it logs a pip call and does
         # nothing else, and runs the comparison on the packages in `site`.
+        # With USE_PIP it also runs pip, which sees those packages as installed.
         stand_in(
             tmp_path / "venv-python",
             'if [ "$2" = "$RUNNER_TEMP/docs_lock.py" ]; then\n'
             '  PYTHONPATH="$SITE" exec "$REAL_PYTHON" "$2" "$3"\nfi\n'
-            'echo "$*" >>"$LOG"\n[ -z "${REFUSE:-}" ]\n',
+            'echo "$*" >>"$LOG"\n[ -z "${REFUSE:-}" ] || exit 1\n'
+            'if [ -n "${USE_PIP:-}" ]; then\n'
+            '  shift\n  PYTHONPATH="$SITE" exec "$REAL_PYTHON" "$@"\nfi\n',
         )
         # The `python` of the runner: it only makes the environment.
         stand_in(
@@ -217,7 +229,7 @@ def test_docs_install_uses_a_new_environment(tmp_path, bin_name, lock):
     result = docs.run("zensical==0.0.1\n", lock=lock, BIN_NAME=bin_name)
     assert result.returncode == 0, result.stderr
     checked = docs.temp / "requirements.lock"
-    wanted = f"{HASHED} {checked}" if lock else "-r requirements.txt"
+    wanted = f"{DOCS_HASHED} {checked}" if lock else "-r requirements.txt"
     assert docs.log.read_text().splitlines() == [
         f"-I -m venv --clear {docs.temp}/zensical",
         f"-I -m pip install {wanted}",
@@ -384,6 +396,77 @@ def test_docs_lock_lines_that_stop_the_job(tmp_path, line):
     assert "::error::requirements.lock: only name==version" in result.stderr
     # The job stops before pip runs.
     assert "pip install" not in docs.log.read_text()
+
+
+@pytest.mark.parametrize(
+    "kind", ["dangling", "loop", "folder", "link-to-folder", "pipe"]
+)
+def test_docs_lock_that_is_not_a_file(tmp_path, kind):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    lock = docs.docs / "requirements.lock"
+    if kind == "folder":
+        lock.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(lock)
+    else:
+        target = {"dangling": "absent", "loop": lock.name, "link-to-folder": "."}
+        lock.symlink_to(target[kind])
+    result = docs.run("zensical==0.0.1\n", lock=None)
+    assert result.returncode != 0
+    assert "::error::requirements.lock is not a regular file" in result.stdout
+    # No fallback to requirements.txt.
+    assert "pip install" not in docs.log.read_text()
+
+
+def test_docs_lock_that_is_a_link_to_a_file(tmp_path):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    (docs.docs / "other.lock").write_text(LOCK)
+    (docs.docs / "requirements.lock").symlink_to("other.lock")
+    result = docs.run("zensical==0.0.1\n", lock=None)
+    assert result.returncode == 0, result.stderr
+    assert f"pip install {DOCS_HASHED} " in docs.log.read_text()
+
+
+@pytest.mark.parametrize("name", ["pip", "zensical"])
+def test_docs_lock_hash_counts_for_what_is_already_there(tmp_path, name):
+    """Run pip itself, on a local wheel and without installing anything."""
+    pip = pytest.importorskip("pip")
+    docs = Docs(tmp_path)
+    docs.package(name, "99.1")
+    # An environment of its own, so that pip never works on the one of the tests.
+    venv.create(tmp_path / "own", with_pip=False, symlinks=True)
+    (docs.site / "pip").symlink_to(Path(pip.__file__).parent)
+    wheel = tmp_path / f"wheels/{name}-99.1-py3-none-any.whl"
+    wheel.parent.mkdir()
+    with zipfile.ZipFile(wheel, "w") as file:
+        info = f"{name}-99.1.dist-info"
+        file.writestr(
+            f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: 99.1\n"
+        )
+        file.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        file.writestr(f"{info}/RECORD", "")
+    env = {
+        "REAL_PYTHON": str(tmp_path / "own/bin/python"),
+        "USE_PIP": "yes",
+        "PIP_CONFIG_FILE": os.devnull,
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_DRY_RUN": "1",
+        "PIP_FIND_LINKS": str(wheel.parent),
+        "PIP_NO_CACHE_DIR": "1",
+        "PIP_NO_INDEX": "1",
+    }
+    good = f"--hash=sha256:{sha256(wheel.read_bytes()).hexdigest()}"
+    result = docs.run(f"{name}==99.1\n", lock=f"{name}==99.1 {good}\n", **env)
+    assert result.returncode == 0, result.stderr
+    assert f"Would install {name}-99.1" in result.stdout
+    result = docs.run(f"{name}==99.1\n", lock=f"{name}==99.1 {HASH}\n", **env)
+    assert result.returncode != 0
+    assert "DO NOT MATCH THE HASHES" in result.stderr
 
 
 def test_docs_cache_key_reads_both_files():
