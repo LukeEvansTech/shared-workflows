@@ -33,9 +33,12 @@ def pins(text):
 def input_pins(text):
     """Like `pins`, but every line that is not a comment must be a plain pin."""
     lines = [re.sub(r"(^|\s)#.*", "", line).strip() for line in text.splitlines()]
-    for line in filter(None, lines):
+    lines = [line for line in lines if line]
+    for line in lines:
         assert PIN.fullmatch(line), f"not a plain name==version line: {line}"
-    return pins("\n".join(lines))
+    found = pins("\n".join(lines))
+    assert len(found) == len(lines), "a name has more than one line"
+    return found
 
 
 def step(workflow, name):
@@ -92,6 +95,8 @@ def test_input_lines_are_all_read():
     ):
         with pytest.raises(AssertionError, match="not a plain"):
             input_pins(f"other==1\n{line}\n")
+    with pytest.raises(AssertionError, match="more than one line"):
+        input_pins("PYTEST_COV==8.0.0\npytest-cov==7.0.0\n")
 
 
 @pytest.mark.parametrize("lock", LOCKS, ids=lambda p: p.stem)
@@ -183,6 +188,7 @@ class Docs:  # pylint: disable=too-many-instance-attributes
             "SITE": str(self.site),
             "RUNNER_TEMP": str(self.temp),
             "GITHUB_PATH": str(self.path_file),
+            "GITHUB_OUTPUT": str(tmp_path / "output"),
             "REAL_PYTHON": sys.executable,
             "VENV_PYTHON": str(tmp_path / "venv-python"),
             "BIN_NAME": "bin",
@@ -219,8 +225,35 @@ def test_docs_install_uses_a_new_environment(tmp_path, bin_name, lock):
     # pip reads the checked lines, not the caller's file.
     if lock:
         assert checked.read_text().split() == ["zensical==0.0.1", HASH, HASH]
-    # The build step finds `zensical` through PATH.
-    assert docs.path_file.read_text() == f"{docs.temp}/zensical/{bin_name}\n"
+    folder = f"{docs.temp}/zensical/{bin_name}"
+    assert docs.path_file.read_text() == f"{folder}\n"
+    assert (
+        Path(docs.env["GITHUB_OUTPUT"]).read_text(encoding="utf-8") == f"bin={folder}\n"
+    )
+
+
+def test_docs_build_runs_the_installed_zensical(tmp_path):
+    first, second = step("zensical.yml", "Build site")
+    assert first == second
+    assert "DOCS_BIN: ${{ steps.docs.outputs.bin }}\n" in first
+    text = (WORKFLOWS / "zensical.yml").read_text()
+    assert text.count("- name: Install zensical\n        id: docs\n") == 2
+    program = script(first).replace(
+        "${{ inputs.strict && ' --strict' || '' }}", " --strict"
+    )
+    assert "${{" not in program
+    # The runner has a zensical of its own, first on PATH.
+    stand_in(tmp_path / "bin/zensical", 'echo "runner $*"\n')
+    env = {"DOCS_BIN": str(tmp_path / "venv")}
+    result = run(program, tmp_path, tmp_path / "bin", **env)
+    assert result.returncode != 0
+    assert "::error::zensical is not installed" in result.stdout
+    assert "runner" not in result.stdout
+
+    stand_in(tmp_path / "venv/zensical", 'echo "installed $*"\n')
+    result = run(program, tmp_path, tmp_path / "bin", **env)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "installed build --strict\n"
 
 
 @pytest.mark.parametrize("lock", [LOCK, None], ids=["lock", "no-lock"])
@@ -250,7 +283,7 @@ def test_docs_lock_that_matches(tmp_path, requirements):
         'Requires-Dist: extra-part>=2; extra == "more"',
     )
     docs.package("extra_part", "2.1")
-    result = docs.run(requirements)
+    result = docs.run(requirements, lock=f"{LOCK}extra-part==2.1 {HASH}\n")
     assert result.returncode == 0, result.stderr
 
 
@@ -288,6 +321,21 @@ def test_docs_lock_that_does_not_match(tmp_path, requirements, message):
     assert "::error::" in result.stderr and message in result.stderr
     # One pip call, for the lock. The comparison installs nothing.
     assert docs.log.read_text().count("pip install") == 1
+
+
+@pytest.mark.parametrize("name", ["pip", "other"])
+def test_docs_lock_needs_an_entry_for_what_is_installed(tmp_path, name):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    docs.package(name, "99.1")
+    requirements = f"zensical==0.0.1\n{name}>=21\n"
+    # Installed, but the lock has no line for it, or one for another platform.
+    for line in ("", f"{name}==99.1 ; python_version < '3' {HASH}\n"):
+        result = docs.run(requirements, lock=LOCK + line)
+        assert result.returncode != 0
+        assert f"does not hold {name}>=21 for this platform" in result.stderr
+    result = docs.run(requirements, lock=f"{LOCK}{name}==99.1 {HASH}\n")
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

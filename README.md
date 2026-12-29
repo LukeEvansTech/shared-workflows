@@ -139,8 +139,9 @@ Super-linter natively reads linter configs from the repository being linted. Dro
 `zensical.yml` installs zensical from the `requirements.txt` in the working directory
 (`docs` by default). The build and link check jobs each install into a new virtual environment
 in the runner's temporary folder. Packages that the runner already has are not used, so
-`requirements.txt` must name everything the site needs. The build itself runs in the working
-directory and writes the site to its `site` folder, which the Pages artifact is made from.
+`requirements.txt` must name everything the site needs, zensical included. The build itself
+runs in the working directory and writes the site to its `site` folder, which the Pages
+artifact is made from.
 
 A caller can add a `requirements.lock` next to `requirements.txt`. The jobs then install
 exactly what the lock lists, with hashes and wheels only, and compare the result with
