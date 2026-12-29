@@ -11,6 +11,7 @@ import subprocess
 
 import pytest
 import rollout_zensical_standard as rollout
+import sync_markdownlint
 from audit_zensical_standard import REPOS_BUILD_ONLY, REPOS_PUBLISHING
 from rollout_zensical_standard import render_template, resolve_publish_flags
 
@@ -65,6 +66,35 @@ def test_unknown_repo_preserves_historical_publish_default():
 def test_every_build_only_repo_resolves_to_no_publish_by_default():
     for repo in REPOS_BUILD_ONLY:
         assert resolve_publish_flags(repo, None, False) == (False, True), repo
+
+
+def test_docs_targets_follow_renames_and_retirements():
+    targets = REPOS_PUBLISHING + REPOS_BUILD_ONLY
+    assert len(targets) == len(set(targets))
+    assert sorted(sync_markdownlint.REPOS) == sorted(targets)
+    assert "LukeEvansTech/purview-sensitivity-label-sync" in REPOS_PUBLISHING
+    assert "codelooks-com/terraform-github" in REPOS_BUILD_ONLY
+    assert set(targets).isdisjoint(
+        {
+            "LukeEvansTech/M365LabelSync",
+            "LukeEvansTech/github-infrastructure",
+            "LukeEvansTech/purview-content-explorer-helpers",
+            "LukeEvansTech/terraform-dns",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "repo",
+    [
+        "codelooks-com/terraform-github",
+        "CodeLooks-com/terraform-github",
+        "LukeEvansTech/github-infrastructure",
+    ],
+)
+def test_transferred_repository_stays_build_only(repo):
+    assert resolve_publish_flags(repo, None, False) == (False, True)
+    assert resolve_publish_flags(repo, True, False) == (True, True)
 
 
 TARGET = rollout.RENOVATE_TARGET

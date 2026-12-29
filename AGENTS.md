@@ -2,7 +2,7 @@
 
 ## What this repository is
 
-Central **reusable GitHub Actions workflows + a "zensical docs standard"** shared across ~18 repos in the `LukeEvansTech` and `codelooks-com` orgs. Nothing here runs on a server — repos consume it two ways:
+Central **reusable GitHub Actions workflows + a "zensical docs standard"** shared across repos in the `LukeEvansTech` and `codelooks-com` orgs. Nothing here runs on a server — repos consume it two ways:
 
 1. **Reusable workflows** (`.github/workflows/*.yml` with `on: workflow_call`) that caller repos invoke via a thin `uses:` stub.
 2. **A conformance standard** (canonical `templates/`, enforced by a drift check, propagated by rollout scripts).
@@ -94,13 +94,13 @@ python3 -m pytest scripts/test_zensical_drift.py -q -k markdownlint   # single t
 # Drift-check one repo locally (clone it first, point --repo-root at it)
 python3 scripts/zensical_drift.py --repo-root /path/to/clone --repo owner/name [--allow-no-pages]
 
-# Read-only drift audit across ALL 18 repos (clones each shallow, runs the check)
+# Read-only drift audit across all listed repos (clones each shallow, runs the check)
 python3 scripts/audit_zensical_standard.py
 
 # Apply the full standard to ONE repo — commits DIRECTLY to its default branch via gh API
 python3 scripts/rollout_zensical_standard.py --repo owner/name [--dry-run] [--no-publish] [--allow-no-pages]
 
-# Propagate ONLY the markdownlint template to all 18 repos (see invariant below before using)
+# Propagate ONLY the markdownlint template to all listed repos (see invariant below before using)
 python3 scripts/sync_markdownlint.py
 ```
 
@@ -118,7 +118,7 @@ python3 scripts/sync_markdownlint.py
    therefore also means updating the matching `tests/fixtures/zensical/*/.markdownlint.yml`
    fixtures (all but `bad-markdownlint`).
 
-2. **Repository classification lives in `scripts/audit_zensical_standard.py`** — `REPOS_PUBLISHING` (publish docs) vs `REPOS_BUILD_ONLY` (build-only, rolled out with `--allow-no-pages`). This is the source of truth for which flags each repo's rollout needs. `sync_markdownlint.py` has its own flat repository list.
+2. **Repository classification lives in `scripts/audit_zensical_standard.py`** — `REPOS_PUBLISHING` (publish docs) vs `REPOS_BUILD_ONLY` (build-only, rolled out with `--allow-no-pages`). The rollout uses this classification to choose its flags. The markdownlint and Mermaid sync scripts use the same lists. Keep redirected names out of the lists so that each repository is processed once.
 
 3. **`rollout_zensical_standard.py` commits straight to each repository's default branch** via GitHub's `createCommitOnBranch`. It pins templates to the shared `v1` SHA, reads the target at one commit and submits replacements and removals together. A changed branch head rejects the commit. Inspect the new head and rerun with `--dry-run` before retrying. A conforming repository needs no commit.
 

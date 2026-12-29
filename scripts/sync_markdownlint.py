@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Propagate templates/.markdownlint.yml to all 18 zensical docs repos.
+"""Propagate templates/.markdownlint.yml to the Zensical docs repositories.
 
 Run after editing the canonical template. Idempotent.
 """
@@ -10,28 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-CANONICAL = Path(__file__).parent.parent / "templates" / ".markdownlint.yml"
+from audit_zensical_standard import REPOS_BUILD_ONLY, REPOS_PUBLISHING
 
-REPOS = [
-    "LukeEvansTech/PSReddit",
-    "LukeEvansTech/copilot-kql-library",
-    "LukeEvansTech/col-entra-id",
-    "LukeEvansTech/acinfinity-exporter",
-    "LukeEvansTech/github-infrastructure",
-    "LukeEvansTech/entra-ca-templates",
-    "LukeEvansTech/maester-copilot-tests",
-    "LukeEvansTech/copilot-security-checker",
-    "LukeEvansTech/purview-content-explorer-helpers",
-    "LukeEvansTech/purview-content-explorer-export",
-    "LukeEvansTech/purview-dlp-export",
-    "LukeEvansTech/defender-device-control-unmanaged",
-    "LukeEvansTech/lgwebos",
-    "LukeEvansTech/stwt-m365-consolidation",
-    "LukeEvansTech/M365LabelSync",
-    "LukeEvansTech/dotfiles",
-    "LukeEvansTech/network-ops",
-    "LukeEvansTech/terraform-dns",
-]
+CANONICAL = Path(__file__).parent.parent / "templates" / ".markdownlint.yml"
+REPOS = REPOS_PUBLISHING + REPOS_BUILD_ONLY
 
 
 def gh(args):
