@@ -146,6 +146,14 @@ python3 scripts/sync_markdownlint.py
    `--require-hashes --only-binary :all:`. The one exception is a docs caller without a
    `requirements.lock`. Change a version in the `.in` file and rebuild the lock with the
    command in its header; `scripts/test_requirement_locks.py` checks that both agree.
+   The docs jobs install into a new virtual environment in `RUNNER_TEMP`, because pip checks
+   only the hashes of what it installs. The `Install zensical` step is the same in both jobs;
+   change both.
+
+10. **Write nothing of ours into a caller's checkout to read it back.** The caller's tree can
+    already hold any path there. Fetch a file of this repository at `job.workflow_sha` into
+    `RUNNER_TEMP`, as `super-linter.yml` and `renovate-review.yml` do. A second checkout needs
+    the caller's tree in a folder of its own, as in `zensical-drift-check.yml`.
 
 ## Where to look
 

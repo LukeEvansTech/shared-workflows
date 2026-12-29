@@ -134,18 +134,52 @@ jobs:
         with:
           python-version: "3.14"
 
-      # The lock for the Ansible tooling, from THIS workflow's own commit (see
-      # zensical-drift-check.yml for why it is not `main`). actions/checkout only
-      # writes inside the workspace, so the next step moves the lock out and
-      # removes this folder before Super-Linter reads the tree.
-      - name: Checkout shared-workflows (for the Ansible tooling lock)
+      # The lock comes from THIS workflow's own commit (see zensical-drift-check.yml
+      # for why it is not `main`). It is read as one file into RUNNER_TEMP: the
+      # workspace holds the caller's tree, so nothing is written or removed there.
+      # `setup-python` above provides `python`, so the runner needs no other tool.
+      - name: Fetch the Ansible tooling lock
         if: hashFiles('ansible/requirements.yml') != ''
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .shared-workflows
-          persist-credentials: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCK_REPO: ${{ job.workflow_repository }}
+          LOCK_SHA: ${{ job.workflow_sha }}
+        shell: bash
+        run: |
+          if [ -z "$LOCK_REPO" ] || [ -z "$LOCK_SHA" ]; then
+            echo "::error::This runner does not provide job.workflow_sha. Update it to version 2.334.0 or later."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/fetch_lock.py" <<'PY'
+          import os
+          import sys
+          import urllib.request
+
+          env = os.environ
+          request = urllib.request.Request(
+              f"{env['GITHUB_API_URL']}/repos/{env['LOCK_REPO']}/contents/"
+              f"requirements/ansible.lock?ref={env['LOCK_SHA']}",
+              headers={
+                  "Accept": "application/vnd.github.raw+json",
+                  "Authorization": f"Bearer {env['GH_TOKEN']}",
+              },
+          )
+          try:
+              with urllib.request.urlopen(request, timeout=30) as reply:
+                  lock = reply.read()
+          except OSError as error:
+              sys.exit(f"could not read the lock: {error}")
+          with open(os.path.join(env["RUNNER_TEMP"], "ansible.lock"), "wb") as file:
+              file.write(lock)
+          PY
+          for attempt in 1 2 3; do
+            if python -I "$RUNNER_TEMP/fetch_lock.py"; then
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not fetch requirements/ansible.lock from $LOCK_REPO at $LOCK_SHA"
+          exit 1
 
       - name: Install Ansible collections for syntax-check
         # ansible-lint inside super-linter runs `ansible-playbook --syntax-check`
@@ -166,8 +200,6 @@ jobs:
             # ARC images do not include Ansible. Keep collection tooling outside
             # the checkout so Super-Linter does not scan installed packages.
             # The versions come from requirements/ansible.lock, which Renovate updates.
-            mv .shared-workflows/requirements/ansible.lock "$RUNNER_TEMP/ansible.lock"
-            rm -rf .shared-workflows
             python -m venv "$RUNNER_TEMP/ansible"
             "$RUNNER_TEMP/ansible/bin/python" -m pip install \
               --require-hashes --only-binary :all: -r "$RUNNER_TEMP/ansible.lock"

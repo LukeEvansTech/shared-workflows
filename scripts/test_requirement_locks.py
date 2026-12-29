@@ -1,14 +1,17 @@
 """Check the Python locks and the workflow steps that install from them.
 
-The steps run from the workflow files with stand-ins for `pip` and `python`, so
-nothing is downloaded.
+The steps run from the workflow files with stand-ins for `python` and, for the
+Ansible lock, a server on this machine, so nothing is downloaded.
 """
 
 import os
 import re
 import shlex
 import subprocess
+import sys
 import textwrap
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -99,8 +102,7 @@ def test_workflows_install_only_from_locks():
                 continue
             command = " ".join(line.split("pip install", 1)[1].split())
             assert command.startswith(HASHED) or (
-                path.name == "zensical.yml"
-                and command in ("-r requirements.txt", "--no-index -r requirements.txt")
+                path.name == "zensical.yml" and command == "-r requirements.txt"
             ), f"{path.name}: {line.strip()}"
 
 
@@ -109,36 +111,136 @@ def test_v1_moves_with_the_ansible_lock():
     assert '      - "requirements/ansible.lock"\n' in release
 
 
-@pytest.mark.parametrize("index", [0, 1], ids=["build", "link-check"])
-def test_docs_install(tmp_path, index):
-    steps = step("zensical.yml", "Install zensical")
-    assert len(steps) == 2
-    program = script(steps[index])
-    log = tmp_path / "log"
-    stand_in(
-        tmp_path / "bin/pip",
-        'echo "$*" >>"$LOG"\n[[ "$*" != *"${REFUSE:-none}"* ]]\n',
-    )
-    docs = tmp_path / "docs"
-    docs.mkdir()
-    (docs / "requirements.txt").write_text("zensical==0.0.1\n")
+class Docs:  # pylint: disable=too-many-instance-attributes
+    """The docs install step, with a stand-in for `python` and for pip."""
 
-    # No lock: the same command as always, and nothing else.
-    assert run(program, docs, tmp_path / "bin", LOG=str(log)).returncode == 0
-    assert log.read_text().splitlines() == ["install -r requirements.txt"]
+    def __init__(self, tmp_path):
+        # Both jobs hold the same step.
+        first, second = step("zensical.yml", "Install zensical")
+        assert first == second
+        self.program = script(first)
+        self.bin = tmp_path / "bin"
+        self.log = tmp_path / "log"
+        self.path_file = tmp_path / "path"
+        self.temp = tmp_path / "temp"
+        self.site = tmp_path / "site"
+        self.docs = tmp_path / "docs"
+        for folder in (self.temp, self.site, self.docs):
+            folder.mkdir()
+        # The `python` of the new environment: it logs a pip call and does
+        # nothing else, and runs the comparison on the packages in `site`.
+        stand_in(
+            tmp_path / "venv-python",
+            'if [ "$*" = "-I -" ]; then PYTHONPATH="$SITE" exec "$REAL_PYTHON" -; fi\n'
+            'echo "$*" >>"$LOG"\n[ -z "${REFUSE:-}" ]\n',
+        )
+        # The `python` of the runner: it only makes the environment.
+        stand_in(
+            self.bin / "python",
+            'echo "$*" >>"$LOG"\n[ "$1 $2 $3 $4" = "-I -m venv --clear" ] || exit 1\n'
+            'mkdir -p "$5/$BIN_NAME"\ncp "$VENV_PYTHON" "$5/$BIN_NAME/python"\n',
+        )
+        self.env = {
+            "LOG": str(self.log),
+            "SITE": str(self.site),
+            "RUNNER_TEMP": str(self.temp),
+            "GITHUB_PATH": str(self.path_file),
+            "REAL_PYTHON": sys.executable,
+            "VENV_PYTHON": str(tmp_path / "venv-python"),
+            "BIN_NAME": "bin",
+        }
 
-    log.unlink()
-    (docs / "requirements.lock").write_text("")
-    assert run(program, docs, tmp_path / "bin", LOG=str(log)).returncode == 0
-    assert log.read_text().splitlines() == [
-        f"install {HASHED} requirements.lock",
-        "install --no-index -r requirements.txt",
+    def package(self, name, version, *lines):
+        folder = self.site / f"{name}-{version}.dist-info"
+        folder.mkdir()
+        head = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
+        (folder / "METADATA").write_text("\n".join([*head, *lines]) + "\n")
+
+    def run(self, requirements, lock=True, **env):
+        self.log.unlink(missing_ok=True)
+        self.path_file.unlink(missing_ok=True)
+        (self.docs / "requirements.txt").write_text(requirements)
+        if lock:
+            (self.docs / "requirements.lock").write_text("")
+        return run(self.program, self.docs, self.bin, **{**self.env, **env})
+
+
+@pytest.mark.parametrize("bin_name", ["bin", "Scripts"])
+@pytest.mark.parametrize("lock", [True, False], ids=["lock", "no-lock"])
+def test_docs_install_uses_a_new_environment(tmp_path, bin_name, lock):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    result = docs.run("zensical==0.0.1\n", lock=lock, BIN_NAME=bin_name)
+    assert result.returncode == 0, result.stderr
+    wanted = f"{HASHED} requirements.lock" if lock else "-r requirements.txt"
+    assert docs.log.read_text().splitlines() == [
+        f"-I -m venv --clear {docs.temp}/zensical",
+        f"-I -m pip install {wanted}",
     ]
+    # The build step finds `zensical` through PATH.
+    assert docs.path_file.read_text() == f"{docs.temp}/zensical/{bin_name}\n"
 
-    # A hash mismatch, or a lock that does not match requirements.txt.
-    for refused in ("--require-hashes", "--no-index"):
-        result = run(program, docs, tmp_path / "bin", LOG=str(log), REFUSE=refused)
-        assert result.returncode != 0
+
+@pytest.mark.parametrize("lock", [True, False], ids=["lock", "no-lock"])
+def test_docs_install_fails_when_pip_fails(tmp_path, lock):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    assert docs.run("zensical==0.0.1\n", lock=lock, REFUSE="yes").returncode != 0
+
+
+@pytest.mark.parametrize(
+    "requirements",
+    [
+        "# a comment \\\nzensical==0.0.1  # another\n\n",
+        "Zensical >= 0.0.1, < 1\n",
+        "zensical==0.0.1 \\\n    --hash=sha256:00\n",
+        "--index-url https://example.invalid/simple\nzensical\n",
+        "zensical[more]==0.0.1\n",
+        'zensical==0.0.1\nabsent==1; python_version < "3"\n',
+    ],
+)
+def test_docs_lock_that_matches(tmp_path, requirements):
+    docs = Docs(tmp_path)
+    docs.package(
+        "zensical",
+        "0.0.1",
+        "Provides-Extra: more",
+        'Requires-Dist: extra-part>=2; extra == "more"',
+    )
+    docs.package("extra_part", "2.1")
+    result = docs.run(requirements)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("requirements", "message"),
+    [
+        ("zensical==0.0.2\n", "holds zensical 0.0.1, not zensical==0.0.2"),
+        ("# note \\\nzensical==0.0.2\n", "holds zensical 0.0.1"),
+        ("zensical==0.0.1\nabsent==1\n", "does not hold absent==1"),
+        ("zensical[more]==0.0.1\n", "does not hold extra-part"),
+        ("zensical @ https://example.invalid/z.whl\n", "cannot compare this line"),
+        ("https://example.invalid/z.whl\n", "cannot compare this line"),
+        ("./z.whl\n", "cannot compare this line"),
+        ("-r other.txt\n", "cannot compare this line"),
+        ("-e .\n", "cannot compare this line"),
+    ],
+)
+def test_docs_lock_that_does_not_match(tmp_path, requirements, message):
+    docs = Docs(tmp_path)
+    docs.package(
+        "zensical",
+        "0.0.1",
+        "Provides-Extra: more",
+        'Requires-Dist: extra-part>=2; extra == "more"',
+    )
+    # A file that a pip call could pick up through find-links or a path.
+    (docs.docs / "z.whl").write_text("")
+    result = docs.run(requirements)
+    assert result.returncode != 0
+    assert "::error::" in result.stderr and message in result.stderr
+    # One pip call, for the lock. The comparison installs nothing.
+    assert docs.log.read_text().count("pip install") == 1
 
 
 def test_docs_cache_key_reads_both_files():
@@ -148,17 +250,88 @@ def test_docs_cache_key_reads_both_files():
     assert text.count("cache: pip\n") == text.count(block) == 2
 
 
-def test_ansible_install(tmp_path):
-    (checkout,) = step(
-        "super-linter.yml",
-        "Checkout shared-workflows (for the Ansible tooling lock)",
-    )
-    assert "if: hashFiles('ansible/requirements.yml') != ''" in checkout
-    assert "repository: ${{ job.workflow_repository }}" in checkout
-    assert "ref: ${{ job.workflow_sha }}" in checkout
-    assert "path: .shared-workflows\n" in checkout
-    assert checkout.endswith("persist-credentials: false\n")
+@pytest.fixture(name="server")
+def lock_server():
+    """Answer like the contents API, and keep what was asked for."""
 
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.server.seen.append((self.path, self.headers["Authorization"]))
+            self.send_response(self.server.status)
+            self.end_headers()
+            self.wfile.write(b"the lock\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.seen, server.status = [], 200
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    yield server
+    server.shutdown()
+    thread.join()
+    server.server_close()
+
+
+def test_ansible_lock_fetch(tmp_path, server):
+    text = (WORKFLOWS / "super-linter.yml").read_text()
+    # The caller's tree is the only checkout, and the lock is there in time.
+    assert text.count("uses: actions/checkout@") == 1
+    assert text.index("- name: Fetch the Ansible tooling lock") < text.index(
+        "- name: Install Ansible collections for syntax-check"
+    )
+    (fetch,) = step("super-linter.yml", "Fetch the Ansible tooling lock")
+    assert "if: hashFiles('ansible/requirements.yml') != ''" in fetch
+    assert "LOCK_REPO: ${{ job.workflow_repository }}\n" in fetch
+    assert "LOCK_SHA: ${{ job.workflow_sha }}\n" in fetch
+    program = script(fetch)
+    stand_in(tmp_path / "bin/python", 'exec "$REAL_PYTHON" "$@"\n')
+    stand_in(tmp_path / "bin/sleep", "")
+
+    # A caller's tree with a link out of the workspace and a module of its own.
+    repo, temp, outside = (tmp_path / name for name in ("repo", "temp", "outside"))
+    for folder in (repo, temp, outside):
+        folder.mkdir()
+    (outside / "keep").write_text("keep\n")
+    (repo / ".shared-workflows").symlink_to(outside)
+    (repo / "urllib").mkdir()
+    (repo / "urllib/__init__.py").write_text("raise SystemExit(9)\n")
+    before = sorted(repo.rglob("*"))
+    env = {
+        "REAL_PYTHON": sys.executable,
+        "RUNNER_TEMP": str(temp),
+        "GITHUB_API_URL": f"http://127.0.0.1:{server.server_port}",
+        "NO_PROXY": "127.0.0.1",
+        "GH_TOKEN": "a-token",
+        "LOCK_REPO": "owner/name",
+        "LOCK_SHA": "0123abc",
+    }
+    result = run(program, repo, tmp_path / "bin", **env)
+    assert result.returncode == 0, result.stderr
+    path = "/repos/owner/name/contents/requirements/ansible.lock?ref=0123abc"
+    assert server.seen == [(path, "Bearer a-token")]
+    assert (temp / "ansible.lock").read_text() == "the lock\n"
+    assert sorted(repo.rglob("*")) == before
+    assert (outside / "keep").read_text() == "keep\n"
+
+    # An answer that is not the file: three tries, then the job fails.
+    (temp / "ansible.lock").unlink()
+    server.seen.clear()
+    server.status = 404
+    result = run(program, repo, tmp_path / "bin", **env)
+    assert result.returncode != 0 and "::error::" in result.stdout
+    assert len(server.seen) == 3
+    assert not (temp / "ansible.lock").exists()
+
+    # A runner without job.workflow_sha: no request for another version.
+    server.seen.clear()
+    result = run(program, repo, tmp_path / "bin", **{**env, "LOCK_SHA": ""})
+    assert result.returncode != 0 and "2.334.0" in result.stdout
+    assert not server.seen
+
+
+def test_ansible_install(tmp_path):
     (install,) = step(
         "super-linter.yml", "Install Ansible collections for syntax-check"
     )
@@ -185,9 +358,6 @@ def test_ansible_install(tmp_path):
 
     (repo / "ansible").mkdir()
     (repo / "ansible/requirements.yml").write_text("collections: []\n")
-    folder = repo / ".shared-workflows/requirements"
-    folder.mkdir(parents=True)
-    (folder / "ansible.lock").write_text("the lock\n")
     result = run(program, repo, tmp_path / "bin", **env)
     assert result.returncode == 0, result.stderr
     assert log.read_text().splitlines() == [
@@ -196,6 +366,3 @@ def test_ansible_install(tmp_path):
         "ansible-galaxy collection install -r ansible/requirements.yml"
         " -p ansible/collections --force",
     ]
-    assert (temp / "ansible.lock").read_text() == "the lock\n"
-    # Super-Linter reads the tree next: the extra checkout must be gone.
-    assert not (repo / ".shared-workflows").exists()

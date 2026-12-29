@@ -87,20 +87,79 @@ jobs:
             ${{ inputs.working-directory }}/requirements.txt
             ${{ inputs.working-directory }}/requirements.lock
 
+      # Keep this step the same in `build` and `link-check`.
       - name: Install zensical
         working-directory: ${{ inputs.working-directory }}
+        # Install into a new virtual environment, which later steps find through
+        # PATH. pip checks the hash of what it installs, so start from an empty
+        # set and not from the packages that the runner already has.
         # With a requirements.lock next to requirements.txt, install exactly what
-        # the lock lists. The second pip call changes nothing: it fails when the
-        # lock does not hold what requirements.txt asks for. Without a lock,
+        # the lock lists. The script then only reads: it fails when the installed
+        # set does not hold what requirements.txt asks for. Without a lock,
         # install from requirements.txt.
         shell: bash
         run: |
-          if [ -f requirements.lock ]; then
-            pip install --require-hashes --only-binary :all: -r requirements.lock
-            pip install --no-index -r requirements.txt
-          else
-            pip install -r requirements.txt
+          venv="$RUNNER_TEMP/zensical"
+          python -I -m venv --clear "$venv"
+          bin="$venv/bin"
+          if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
+          echo "$bin" >> "$GITHUB_PATH"
+          if [ ! -f requirements.lock ]; then
+            "$bin/python" -I -m pip install -r requirements.txt
+            exit 0
           fi
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r requirements.lock
+          "$bin/python" -I - <<'PY'
+          import re
+          import sys
+          from importlib import metadata
+
+          from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+
+          # Options that name no package. Any other option, a URL or a path fails.
+          OPTIONS = (
+              "-i", "-f", "--index-url", "--extra-index-url", "--no-index",
+              "--find-links", "--trusted-host", "--pre", "--prefer-binary",
+              "--only-binary", "--no-binary", "--require-hashes",
+          )
+
+
+          def stop(message):
+              sys.exit(f"::error::{message}")
+
+
+          with open("requirements.txt", encoding="utf-8-sig") as file:
+              text = re.sub(r"(^|\s)#.*", "", file.read(), flags=re.M)
+          wanted = []
+          for line in re.sub(r"\\\n", " ", text).splitlines():
+              line = line.strip()
+              if not line or line.startswith(OPTIONS):
+                  continue
+              try:
+                  item = Requirement(re.split(r"\s-", line)[0])
+              except InvalidRequirement:
+                  item = None
+              if item is None or item.url:
+                  stop(f"requirements.txt: cannot compare this line with requirements.lock: {line}")
+              if item.marker is None or item.marker.evaluate():
+                  wanted.append(item)
+
+          seen = set()
+          for item in wanted:  # grows by what the extras of an item ask for
+              try:
+                  found = metadata.version(item.name)
+              except metadata.PackageNotFoundError:
+                  stop(f"requirements.lock does not hold {item}. Rebuild it from requirements.txt.")
+              if not item.specifier.contains(found, prereleases=True):
+                  stop(f"requirements.lock holds {item.name} {found}, not {item}. Rebuild it from requirements.txt.")
+              for need in map(Requirement, metadata.requires(item.name) or []):
+                  if str(need) not in seen and need.marker and any(
+                      need.marker.evaluate({"extra": extra}) for extra in item.extras
+                  ):
+                      seen.add(str(need))
+                      need.marker = None
+                      wanted.append(need)
+          PY
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}
@@ -134,20 +193,79 @@ jobs:
             ${{ inputs.working-directory }}/requirements.txt
             ${{ inputs.working-directory }}/requirements.lock
 
+      # Keep this step the same in `build` and `link-check`.
       - name: Install zensical
         working-directory: ${{ inputs.working-directory }}
+        # Install into a new virtual environment, which later steps find through
+        # PATH. pip checks the hash of what it installs, so start from an empty
+        # set and not from the packages that the runner already has.
         # With a requirements.lock next to requirements.txt, install exactly what
-        # the lock lists. The second pip call changes nothing: it fails when the
-        # lock does not hold what requirements.txt asks for. Without a lock,
+        # the lock lists. The script then only reads: it fails when the installed
+        # set does not hold what requirements.txt asks for. Without a lock,
         # install from requirements.txt.
         shell: bash
         run: |
-          if [ -f requirements.lock ]; then
-            pip install --require-hashes --only-binary :all: -r requirements.lock
-            pip install --no-index -r requirements.txt
-          else
-            pip install -r requirements.txt
+          venv="$RUNNER_TEMP/zensical"
+          python -I -m venv --clear "$venv"
+          bin="$venv/bin"
+          if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
+          echo "$bin" >> "$GITHUB_PATH"
+          if [ ! -f requirements.lock ]; then
+            "$bin/python" -I -m pip install -r requirements.txt
+            exit 0
           fi
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r requirements.lock
+          "$bin/python" -I - <<'PY'
+          import re
+          import sys
+          from importlib import metadata
+
+          from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+
+          # Options that name no package. Any other option, a URL or a path fails.
+          OPTIONS = (
+              "-i", "-f", "--index-url", "--extra-index-url", "--no-index",
+              "--find-links", "--trusted-host", "--pre", "--prefer-binary",
+              "--only-binary", "--no-binary", "--require-hashes",
+          )
+
+
+          def stop(message):
+              sys.exit(f"::error::{message}")
+
+
+          with open("requirements.txt", encoding="utf-8-sig") as file:
+              text = re.sub(r"(^|\s)#.*", "", file.read(), flags=re.M)
+          wanted = []
+          for line in re.sub(r"\\\n", " ", text).splitlines():
+              line = line.strip()
+              if not line or line.startswith(OPTIONS):
+                  continue
+              try:
+                  item = Requirement(re.split(r"\s-", line)[0])
+              except InvalidRequirement:
+                  item = None
+              if item is None or item.url:
+                  stop(f"requirements.txt: cannot compare this line with requirements.lock: {line}")
+              if item.marker is None or item.marker.evaluate():
+                  wanted.append(item)
+
+          seen = set()
+          for item in wanted:  # grows by what the extras of an item ask for
+              try:
+                  found = metadata.version(item.name)
+              except metadata.PackageNotFoundError:
+                  stop(f"requirements.lock does not hold {item}. Rebuild it from requirements.txt.")
+              if not item.specifier.contains(found, prereleases=True):
+                  stop(f"requirements.lock holds {item.name} {found}, not {item}. Rebuild it from requirements.txt.")
+              for need in map(Requirement, metadata.requires(item.name) or []):
+                  if str(need) not in seen and need.marker and any(
+                      need.marker.evaluate({"extra": extra}) for extra in item.extras
+                  ):
+                      seen.add(str(need))
+                      need.marker = None
+                      wanted.append(need)
+          PY
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}

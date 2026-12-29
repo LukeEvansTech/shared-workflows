@@ -120,8 +120,9 @@ jobs:
 When the caller has an `ansible/requirements.yml`, the lint job installs those collections so
 that ansible-lint can resolve them. The Ansible tooling for this comes from
 [`requirements/ansible.lock`](requirements/ansible.lock) in this repository, at the commit the
-caller pins. Callers need no lock of their own. A self-hosted runner needs version 2.334.0 or
-later, the first one with `job.workflow_sha`.
+caller pins. The job reads that one file into the runner's temporary folder, not into the
+caller's checkout. Callers need no lock of their own. A self-hosted runner needs version
+2.334.0 or later, the first one with `job.workflow_sha`.
 
 ### Per-repo rule overrides
 
@@ -136,10 +137,16 @@ Super-linter natively reads linter configs from the repository being linted. Dro
 ## zensical
 
 `zensical.yml` installs zensical from the `requirements.txt` in the working directory
-(`docs` by default). A caller can add a `requirements.lock` next to it. The build and link
-check jobs then install exactly what the lock lists, with hashes and wheels only, and fail
-when the lock does not hold the version that `requirements.txt` asks for. Callers without
-a lock keep the plain install.
+(`docs` by default). The build and link check jobs each make a new virtual environment in the
+runner's temporary folder, then install and build there. Packages that the runner already has
+are not used, so `requirements.txt` must name everything the site needs.
+
+A caller can add a `requirements.lock` next to `requirements.txt`. The jobs then install
+exactly what the lock lists, with hashes and wheels only, and compare the result with
+`requirements.txt`. The comparison installs and downloads nothing. The job fails when the lock
+does not hold what `requirements.txt` asks for, or when a line names anything other than a
+package with an optional version (a URL, a path, `-r`, `-c` or `-e`). Callers without a lock
+keep the plain install from `requirements.txt`.
 
 Create the lock from the repository root:
 
