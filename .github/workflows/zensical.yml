@@ -94,9 +94,10 @@ jobs:
         # PATH. pip checks the hash of what it installs, so start from an empty
         # set and not from the packages that the runner already has.
         # With a requirements.lock next to requirements.txt, install exactly what
-        # the lock lists. The script then only reads: it fails when the installed
-        # set does not hold what requirements.txt asks for. Without a lock,
-        # install from requirements.txt.
+        # the lock lists. The script installs nothing. `lock` accepts only
+        # `name==version` lines with hashes and writes them to the file that pip
+        # reads. `installed` fails when the installed set does not hold what
+        # requirements.txt asks for. Without a lock, install from requirements.txt.
         shell: bash
         run: |
           venv="$RUNNER_TEMP/zensical"
@@ -108,19 +109,20 @@ jobs:
             "$bin/python" -I -m pip install -r requirements.txt
             exit 0
           fi
-          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r requirements.lock
-          "$bin/python" -I - <<'PY'
+          cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
+          import os
           import re
           import sys
           from importlib import metadata
 
           from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
 
-          # Options that name no package. Any other option, a URL or a path fails.
-          OPTIONS = (
-              "-i", "-f", "--index-url", "--extra-index-url", "--no-index",
-              "--find-links", "--trusted-host", "--pre", "--prefer-binary",
-              "--only-binary", "--no-binary", "--require-hashes",
+          # A public version only: pip can read other text after `==` as a file name.
+          LOCKED = re.compile(
+              r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+              r"==([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc|\.post|\.dev)[0-9]+)*"
+              r"( *;[A-Za-z0-9 ._'\"=!<>~(),]+)?"
+              r"( +--hash=sha256:[0-9a-f]{64})+"
           )
 
 
@@ -128,15 +130,29 @@ jobs:
               sys.exit(f"::error::{message}")
 
 
-          with open("requirements.txt", encoding="utf-8-sig") as file:
-              text = re.sub(r"(^|\s)#.*", "", file.read(), flags=re.M)
+          def read(name):
+              """Return the lines without comments, continuation lines joined."""
+              with open(name, encoding="utf-8-sig") as file:
+                  lines = [re.sub(r"(^|\s)#.*", "", line) for line in file.read().splitlines()]
+              text = "\n".join(lines).replace("\\\n", " ")
+              return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+          if sys.argv[1] == "lock":
+              locked = read("requirements.lock")
+              for line in locked:
+                  if not LOCKED.fullmatch(line):
+                      stop(f"requirements.lock: only name==version with sha256 hashes is accepted, not: {line}")
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "requirements.lock"), "w", encoding="ascii") as file:
+                  file.writelines(f"{line}\n" for line in locked)
+              sys.exit()
+
           wanted = []
-          for line in re.sub(r"\\\n", " ", text).splitlines():
-              line = line.strip()
-              if not line or line.startswith(OPTIONS):
-                  continue
+          for line in read("requirements.txt"):
+              if "--hash" in line:
+                  stop(f"requirements.txt: hashes belong in requirements.lock. Remove them from this line: {line}")
               try:
-                  item = Requirement(re.split(r"\s-", line)[0])
+                  item = None if re.search(r"(^|\s)-", line) else Requirement(line)
               except InvalidRequirement:
                   item = None
               if item is None or item.url:
@@ -160,6 +176,9 @@ jobs:
                       need.marker = None
                       wanted.append(need)
           PY
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}
@@ -200,9 +219,10 @@ jobs:
         # PATH. pip checks the hash of what it installs, so start from an empty
         # set and not from the packages that the runner already has.
         # With a requirements.lock next to requirements.txt, install exactly what
-        # the lock lists. The script then only reads: it fails when the installed
-        # set does not hold what requirements.txt asks for. Without a lock,
-        # install from requirements.txt.
+        # the lock lists. The script installs nothing. `lock` accepts only
+        # `name==version` lines with hashes and writes them to the file that pip
+        # reads. `installed` fails when the installed set does not hold what
+        # requirements.txt asks for. Without a lock, install from requirements.txt.
         shell: bash
         run: |
           venv="$RUNNER_TEMP/zensical"
@@ -214,19 +234,20 @@ jobs:
             "$bin/python" -I -m pip install -r requirements.txt
             exit 0
           fi
-          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r requirements.lock
-          "$bin/python" -I - <<'PY'
+          cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
+          import os
           import re
           import sys
           from importlib import metadata
 
           from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
 
-          # Options that name no package. Any other option, a URL or a path fails.
-          OPTIONS = (
-              "-i", "-f", "--index-url", "--extra-index-url", "--no-index",
-              "--find-links", "--trusted-host", "--pre", "--prefer-binary",
-              "--only-binary", "--no-binary", "--require-hashes",
+          # A public version only: pip can read other text after `==` as a file name.
+          LOCKED = re.compile(
+              r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+              r"==([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc|\.post|\.dev)[0-9]+)*"
+              r"( *;[A-Za-z0-9 ._'\"=!<>~(),]+)?"
+              r"( +--hash=sha256:[0-9a-f]{64})+"
           )
 
 
@@ -234,15 +255,29 @@ jobs:
               sys.exit(f"::error::{message}")
 
 
-          with open("requirements.txt", encoding="utf-8-sig") as file:
-              text = re.sub(r"(^|\s)#.*", "", file.read(), flags=re.M)
+          def read(name):
+              """Return the lines without comments, continuation lines joined."""
+              with open(name, encoding="utf-8-sig") as file:
+                  lines = [re.sub(r"(^|\s)#.*", "", line) for line in file.read().splitlines()]
+              text = "\n".join(lines).replace("\\\n", " ")
+              return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+          if sys.argv[1] == "lock":
+              locked = read("requirements.lock")
+              for line in locked:
+                  if not LOCKED.fullmatch(line):
+                      stop(f"requirements.lock: only name==version with sha256 hashes is accepted, not: {line}")
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "requirements.lock"), "w", encoding="ascii") as file:
+                  file.writelines(f"{line}\n" for line in locked)
+              sys.exit()
+
           wanted = []
-          for line in re.sub(r"\\\n", " ", text).splitlines():
-              line = line.strip()
-              if not line or line.startswith(OPTIONS):
-                  continue
+          for line in read("requirements.txt"):
+              if "--hash" in line:
+                  stop(f"requirements.txt: hashes belong in requirements.lock. Remove them from this line: {line}")
               try:
-                  item = Requirement(re.split(r"\s-", line)[0])
+                  item = None if re.search(r"(^|\s)-", line) else Requirement(line)
               except InvalidRequirement:
                   item = None
               if item is None or item.url:
@@ -266,6 +301,9 @@ jobs:
                       need.marker = None
                       wanted.append(need)
           PY
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}

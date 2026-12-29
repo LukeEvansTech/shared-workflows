@@ -77,8 +77,8 @@ jobs:
 
       - name: Install the lock
         run: |
-          python -m venv "$RUNNER_TEMP/ansible"
-          "$RUNNER_TEMP/ansible/bin/python" -m pip install \
+          python -I -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/python" -I -m pip install \
             --require-hashes --only-binary :all: -r requirements/ansible.lock
           "$RUNNER_TEMP/ansible/bin/python" -m pip check
           "$RUNNER_TEMP/ansible/bin/ansible-galaxy" --version

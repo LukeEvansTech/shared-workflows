@@ -137,16 +137,23 @@ Super-linter natively reads linter configs from the repository being linted. Dro
 ## zensical
 
 `zensical.yml` installs zensical from the `requirements.txt` in the working directory
-(`docs` by default). The build and link check jobs each make a new virtual environment in the
-runner's temporary folder, then install and build there. Packages that the runner already has
-are not used, so `requirements.txt` must name everything the site needs.
+(`docs` by default). The build and link check jobs each install into a new virtual environment
+in the runner's temporary folder. Packages that the runner already has are not used, so
+`requirements.txt` must name everything the site needs. The build itself runs in the working
+directory and writes the site to its `site` folder, which the Pages artifact is made from.
 
 A caller can add a `requirements.lock` next to `requirements.txt`. The jobs then install
 exactly what the lock lists, with hashes and wheels only, and compare the result with
 `requirements.txt`. The comparison installs and downloads nothing. The job fails when the lock
-does not hold what `requirements.txt` asks for, or when a line names anything other than a
-package with an optional version (a URL, a path, `-r`, `-c` or `-e`). Callers without a lock
-keep the plain install from `requirements.txt`.
+does not hold what `requirements.txt` asks for. With a lock, both files have a strict form:
+
+- `requirements.lock` holds only `name==version` lines with `sha256` hashes, as the command
+  below writes them. Options such as `--index-url` or `--no-binary`, URLs, paths and local
+  versions (`1.0+local`) fail the job.
+- `requirements.txt` holds only package names with an optional version, extras or marker.
+  Options, included files, URLs and paths fail the job. Hashes belong in the lock.
+
+Callers without a lock keep the plain install from `requirements.txt`, in any form pip reads.
 
 Create the lock from the repository root:
 

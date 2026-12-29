@@ -24,7 +24,18 @@ PIN = re.compile(r"^([A-Za-z0-9._-]+)==([^\s;\\]+)", re.M)
 
 
 def pins(text):
-    return {name.lower(): version for name, version in PIN.findall(text)}
+    return {
+        re.sub(r"[-_.]+", "-", name).lower(): version
+        for name, version in PIN.findall(text)
+    }
+
+
+def input_pins(text):
+    """Like `pins`, but every line that is not a comment must be a plain pin."""
+    lines = [re.sub(r"(^|\s)#.*", "", line).strip() for line in text.splitlines()]
+    for line in filter(None, lines):
+        assert PIN.fullmatch(line), f"not a plain name==version line: {line}"
+    return pins("\n".join(lines))
 
 
 def step(workflow, name):
@@ -63,10 +74,24 @@ def test_every_input_has_a_lock():
 
 @pytest.mark.parametrize("lock", LOCKS, ids=lambda p: p.stem)
 def test_lock_matches_its_input(lock):
-    wanted = pins(lock.with_suffix(".in").read_text())
+    wanted = input_pins(lock.with_suffix(".in").read_text())
     locked = pins(lock.read_text())
     assert wanted
     assert wanted == {name: locked.get(name) for name in wanted}
+
+
+def test_input_lines_are_all_read():
+    text = "# a comment\n\nPytest_Cov==7.0.0  # why\nother==1\n"
+    assert input_pins(text) == {"pytest-cov": "7.0.0", "other": "1"}
+    for line in (
+        "pytest-cov ==7.0.0",
+        "pytest-cov>=7",
+        "pytest-cov",
+        "pytest-cov==7.0.0 --hash=sha256:00",
+        "-r other.in",
+    ):
+        with pytest.raises(AssertionError, match="not a plain"):
+            input_pins(f"other==1\n{line}\n")
 
 
 @pytest.mark.parametrize("lock", LOCKS, ids=lambda p: p.stem)
@@ -106,9 +131,21 @@ def test_workflows_install_only_from_locks():
             ), f"{path.name}: {line.strip()}"
 
 
+def test_callers_folder_supplies_no_python_modules():
+    # `python -m` without -I looks for the module in the current folder first.
+    for name in ("super-linter.yml", "zensical.yml"):
+        text = (WORKFLOWS / name).read_text()
+        assert re.findall(r'\bpython"? -I -m (?:venv|pip)\b', text)
+        assert not re.findall(r'\bpython3?"? -m\b', text)
+
+
 def test_v1_moves_with_the_ansible_lock():
     release = (WORKFLOWS / "release-v1.yml").read_text()
     assert '      - "requirements/ansible.lock"\n' in release
+
+
+HASH = "--hash=sha256:" + "0a" * 32
+LOCK = f"# uv pip compile\nzensical==0.0.1 \\\n    {HASH} \\\n    {HASH}\n    # via x\n"
 
 
 class Docs:  # pylint: disable=too-many-instance-attributes
@@ -131,7 +168,8 @@ class Docs:  # pylint: disable=too-many-instance-attributes
         # nothing else, and runs the comparison on the packages in `site`.
         stand_in(
             tmp_path / "venv-python",
-            'if [ "$*" = "-I -" ]; then PYTHONPATH="$SITE" exec "$REAL_PYTHON" -; fi\n'
+            'if [ "$2" = "$RUNNER_TEMP/docs_lock.py" ]; then\n'
+            '  PYTHONPATH="$SITE" exec "$REAL_PYTHON" "$2" "$3"\nfi\n'
             'echo "$*" >>"$LOG"\n[ -z "${REFUSE:-}" ]\n',
         )
         # The `python` of the runner: it only makes the environment.
@@ -156,32 +194,36 @@ class Docs:  # pylint: disable=too-many-instance-attributes
         head = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
         (folder / "METADATA").write_text("\n".join([*head, *lines]) + "\n")
 
-    def run(self, requirements, lock=True, **env):
+    def run(self, requirements, lock=LOCK, **env):
         self.log.unlink(missing_ok=True)
         self.path_file.unlink(missing_ok=True)
         (self.docs / "requirements.txt").write_text(requirements)
-        if lock:
-            (self.docs / "requirements.lock").write_text("")
+        if lock is not None:
+            (self.docs / "requirements.lock").write_text(lock)
         return run(self.program, self.docs, self.bin, **{**self.env, **env})
 
 
 @pytest.mark.parametrize("bin_name", ["bin", "Scripts"])
-@pytest.mark.parametrize("lock", [True, False], ids=["lock", "no-lock"])
+@pytest.mark.parametrize("lock", [LOCK, None], ids=["lock", "no-lock"])
 def test_docs_install_uses_a_new_environment(tmp_path, bin_name, lock):
     docs = Docs(tmp_path)
     docs.package("zensical", "0.0.1")
     result = docs.run("zensical==0.0.1\n", lock=lock, BIN_NAME=bin_name)
     assert result.returncode == 0, result.stderr
-    wanted = f"{HASHED} requirements.lock" if lock else "-r requirements.txt"
+    checked = docs.temp / "requirements.lock"
+    wanted = f"{HASHED} {checked}" if lock else "-r requirements.txt"
     assert docs.log.read_text().splitlines() == [
         f"-I -m venv --clear {docs.temp}/zensical",
         f"-I -m pip install {wanted}",
     ]
+    # pip reads the checked lines, not the caller's file.
+    if lock:
+        assert checked.read_text().split() == ["zensical==0.0.1", HASH, HASH]
     # The build step finds `zensical` through PATH.
     assert docs.path_file.read_text() == f"{docs.temp}/zensical/{bin_name}\n"
 
 
-@pytest.mark.parametrize("lock", [True, False], ids=["lock", "no-lock"])
+@pytest.mark.parametrize("lock", [LOCK, None], ids=["lock", "no-lock"])
 def test_docs_install_fails_when_pip_fails(tmp_path, lock):
     docs = Docs(tmp_path)
     docs.package("zensical", "0.0.1")
@@ -193,8 +235,8 @@ def test_docs_install_fails_when_pip_fails(tmp_path, lock):
     [
         "# a comment \\\nzensical==0.0.1  # another\n\n",
         "Zensical >= 0.0.1, < 1\n",
-        "zensical==0.0.1 \\\n    --hash=sha256:00\n",
-        "--index-url https://example.invalid/simple\nzensical\n",
+        "zensical\n",
+        "zensical \\\n    ==0.0.1\n",
         "zensical[more]==0.0.1\n",
         'zensical==0.0.1\nabsent==1; python_version < "3"\n',
     ],
@@ -224,6 +266,11 @@ def test_docs_lock_that_matches(tmp_path, requirements):
         ("./z.whl\n", "cannot compare this line"),
         ("-r other.txt\n", "cannot compare this line"),
         ("-e .\n", "cannot compare this line"),
+        ("--no-index -r other.txt\n", "cannot compare this line"),
+        ("--index-url https://example.invalid/\n", "cannot compare this line"),
+        ("zensical==0.0.1 -r other.txt\n", "cannot compare this line"),
+        (f"zensical==0.0.1 {HASH}\n", "hashes belong in requirements.lock"),
+        (f"zensical==0.0.1 \\\n  {HASH}\n", "hashes belong in requirements.lock"),
     ],
 )
 def test_docs_lock_that_does_not_match(tmp_path, requirements, message):
@@ -241,6 +288,54 @@ def test_docs_lock_that_does_not_match(tmp_path, requirements, message):
     assert "::error::" in result.stderr and message in result.stderr
     # One pip call, for the lock. The comparison installs nothing.
     assert docs.log.read_text().count("pip install") == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"b[c,d]==1!2.0rc1.post2.dev3 {HASH}",
+        f"b==1 ; python_full_version < '3.15' and sys_platform == 'win32' {HASH}",
+        f'b==1; (os_name != "nt") {HASH}',
+    ],
+)
+def test_docs_lock_lines_that_pass(tmp_path, line):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    result = docs.run("zensical==0.0.1\n", lock=f"{LOCK}{line}\n")
+    assert result.returncode == 0, result.stderr
+    assert (docs.temp / "requirements.lock").read_text().endswith(f"\n{line}\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--no-binary b",
+        "--no-binary=b",
+        f"--no-binary==1 {HASH}",
+        "--index-url https://example.invalid/",
+        "-r other.txt",
+        "b==1",
+        f"b>=1 {HASH}",
+        f"b==1 {HASH} --no-binary b",
+        f"b==1 --no-binary b {HASH}",
+        f"b==1 ; os_name == ' --no-binary b' {HASH}",
+        f"b @ https://example.invalid/b.whl {HASH}",
+        f"https://example.invalid/b.whl {HASH}",
+        f"./b.whl {HASH}",
+        f"b==1.tar.gz {HASH}",
+        f"b==1+a.zip {HASH}",
+        f"b==${{VERSION}} {HASH}",
+        "b==1 --hash=md5:00",
+    ],
+)
+def test_docs_lock_lines_that_stop_the_job(tmp_path, line):
+    docs = Docs(tmp_path)
+    docs.package("zensical", "0.0.1")
+    result = docs.run("zensical==0.0.1\n", lock=f"{LOCK}{line}\n")
+    assert result.returncode != 0
+    assert "::error::requirements.lock: only name==version" in result.stderr
+    # The job stops before pip runs.
+    assert "pip install" not in docs.log.read_text()
 
 
 def test_docs_cache_key_reads_both_files():
@@ -337,14 +432,14 @@ def test_ansible_install(tmp_path):
     )
     program = script(install)
     log = tmp_path / "log"
-    # `python -m venv DIR` puts stand-ins for the tools of the environment in DIR.
+    # `python -I -m venv DIR` puts stand-ins for the tools of the environment in DIR.
     stand_in(
         tmp_path / "bin/python",
         'echo "python $*" >>"$LOG"\n'
-        'mkdir -p "$3/bin"\n'
+        'mkdir -p "$4/bin"\n'
         "for tool in python ansible-galaxy; do\n"
-        '  printf \'#!/usr/bin/env bash\\necho "%s $*" >>"$LOG"\\n\' "$tool" >"$3/bin/$tool"\n'
-        '  chmod +x "$3/bin/$tool"\n'
+        '  printf \'#!/usr/bin/env bash\\necho "%s $*" >>"$LOG"\\n\' "$tool" >"$4/bin/$tool"\n'
+        '  chmod +x "$4/bin/$tool"\n'
         "done\n",
     )
     repo, temp = tmp_path / "repo", tmp_path / "temp"
@@ -361,8 +456,8 @@ def test_ansible_install(tmp_path):
     result = run(program, repo, tmp_path / "bin", **env)
     assert result.returncode == 0, result.stderr
     assert log.read_text().splitlines() == [
-        f"python -m venv {temp}/ansible",
-        f"python -m pip install {HASHED} {temp}/ansible.lock",
+        f"python -I -m venv {temp}/ansible",
+        f"python -I -m pip install {HASHED} {temp}/ansible.lock",
         "ansible-galaxy collection install -r ansible/requirements.yml"
         " -p ansible/collections --force",
     ]

@@ -200,8 +200,9 @@ jobs:
             # ARC images do not include Ansible. Keep collection tooling outside
             # the checkout so Super-Linter does not scan installed packages.
             # The versions come from requirements/ansible.lock, which Renovate updates.
-            python -m venv "$RUNNER_TEMP/ansible"
-            "$RUNNER_TEMP/ansible/bin/python" -m pip install \
+            # -I: take modules from Python itself, not from the current folder.
+            python -I -m venv "$RUNNER_TEMP/ansible"
+            "$RUNNER_TEMP/ansible/bin/python" -I -m pip install \
               --require-hashes --only-binary :all: -r "$RUNNER_TEMP/ansible.lock"
             "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install -r ansible/requirements.yml -p ansible/collections --force
           else
