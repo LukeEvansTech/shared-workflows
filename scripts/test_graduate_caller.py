@@ -70,6 +70,12 @@ def graduate(tmp_path, content):
             HEAD + "    with:\n      soft-launch: false\n" + USES,
         ),
         (
+            HEAD + USES + "    with: # Linter options\n      runner: x\n",
+            HEAD
+            + USES
+            + "    with: # Linter options\n      runner: x\n      soft-launch: false\n",
+        ),
+        (
             HEAD + USES + "    with:\n      note: |\n        soft-launch: true\n",
             HEAD
             + USES
@@ -93,6 +99,7 @@ def graduate(tmp_path, content):
         "comment-before-inputs",
         "setting-in-another-job",
         "inputs-before-uses",
+        "comment-on-the-with-line",
         "same-text-in-a-value",
         "windows-line-endings",
     ],

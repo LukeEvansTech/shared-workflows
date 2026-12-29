@@ -73,9 +73,14 @@ def graduate(content: str) -> str:
         ]
         return "".join(lines)
 
-    first = keys[0] + 1
-    if not re.fullmatch(r"\s*[^:]+:\s*(#.*)?", lines[keys[0]]):
+    return set_input(lines, keys[0], level, newline)
+
+
+def set_input(lines: list[str], header: int, level: int, newline: str) -> str:
+    """Set the input in the `with:` block that starts at `header`."""
+    if not re.fullmatch(r"\s*[^:]+:\s*(#.*)?", lines[header].rstrip()):
         raise ValueError("`with:` is not a block of `key: value` lines")
+    first = header + 1
     last = block_end(lines, first, level + 1)
     depth = next(
         (indent(line) for line in lines[first:last] if indent(line) != -1), level + 2
