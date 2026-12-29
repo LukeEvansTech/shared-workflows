@@ -94,12 +94,16 @@ jobs:
         # Install into a new virtual environment. The build runs `zensical` from
         # there; PATH is for what the build itself calls. pip checks the hash of
         # what it installs, so start from an empty set and not from the packages
-        # that the runner already has.
+        # that the runner already has. The new environment still has pip, and
+        # setuptools on older versions of Python. --force-reinstall makes pip
+        # check those against the lock too, and not skip them as satisfied.
         # With a requirements.lock next to requirements.txt, install exactly what
         # the lock lists. The script installs nothing. `lock` accepts only
         # `name==version` lines with hashes and writes them to the file that pip
         # reads. `installed` fails when the installed set does not hold what
         # requirements.txt asks for. Without a lock, install from requirements.txt.
+        # A requirements.lock that is there but is not a file, such as a broken
+        # link, fails the job.
         shell: bash
         run: |
           venv="$RUNNER_TEMP/zensical"
@@ -108,9 +112,13 @@ jobs:
           if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
           echo "$bin" >> "$GITHUB_PATH"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
-          if [ ! -f requirements.lock ]; then
+          if [ ! -e requirements.lock ] && [ ! -L requirements.lock ]; then
             "$bin/python" -I -m pip install -r requirements.txt
             exit 0
+          fi
+          if [ ! -f requirements.lock ]; then
+            echo "::error::requirements.lock is not a regular file or a link to one."
+            exit 1
           fi
           cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
           import os
@@ -184,7 +192,7 @@ jobs:
                       wanted.append(need)
           PY
           "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
-          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I -m pip install --force-reinstall --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
           "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
@@ -234,12 +242,16 @@ jobs:
         # Install into a new virtual environment. The build runs `zensical` from
         # there; PATH is for what the build itself calls. pip checks the hash of
         # what it installs, so start from an empty set and not from the packages
-        # that the runner already has.
+        # that the runner already has. The new environment still has pip, and
+        # setuptools on older versions of Python. --force-reinstall makes pip
+        # check those against the lock too, and not skip them as satisfied.
         # With a requirements.lock next to requirements.txt, install exactly what
         # the lock lists. The script installs nothing. `lock` accepts only
         # `name==version` lines with hashes and writes them to the file that pip
         # reads. `installed` fails when the installed set does not hold what
         # requirements.txt asks for. Without a lock, install from requirements.txt.
+        # A requirements.lock that is there but is not a file, such as a broken
+        # link, fails the job.
         shell: bash
         run: |
           venv="$RUNNER_TEMP/zensical"
@@ -248,9 +260,13 @@ jobs:
           if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
           echo "$bin" >> "$GITHUB_PATH"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
-          if [ ! -f requirements.lock ]; then
+          if [ ! -e requirements.lock ] && [ ! -L requirements.lock ]; then
             "$bin/python" -I -m pip install -r requirements.txt
             exit 0
+          fi
+          if [ ! -f requirements.lock ]; then
+            echo "::error::requirements.lock is not a regular file or a link to one."
+            exit 1
           fi
           cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
           import os
@@ -324,7 +340,7 @@ jobs:
                       wanted.append(need)
           PY
           "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
-          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I -m pip install --force-reinstall --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
           "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
