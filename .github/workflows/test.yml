@@ -44,9 +44,10 @@ jobs:
       # The tests import only the standard library plus their sibling scripts
       # (zensical_drift, audit_zensical_standard, rollout_zensical_standard,
       # sync_mermaid_superfences), so pytest is the entire dependency set.
-      # No requirements file is needed and adding one would be misleading.
+      # requirements/test.lock holds it and its own dependencies with hashes.
       - name: Install pytest
-        run: python -m pip install --upgrade pip pytest
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r requirements/test.lock
 
       # The suite drives the fixture corpus under tests/fixtures/zensical/:
       # one `good` repo plus ten deliberately-broken ones, each asserted by a
@@ -55,3 +56,29 @@ jobs:
       # exists to catch.
       - name: Run tests
         run: pytest scripts/ -q
+
+  # This repository has no Ansible content, so its own lint run never installs
+  # requirements/ansible.lock. Install it here the way super-linter.yml does, so
+  # that an update of the lock is tried before callers get it.
+  ansible-lock:
+    name: Ansible tooling lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14"
+
+      - name: Install the lock
+        run: |
+          python -I -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/python" -I -m pip install \
+            --require-hashes --only-binary :all: -r requirements/ansible.lock
+          "$RUNNER_TEMP/ansible/bin/python" -m pip check
+          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" --version

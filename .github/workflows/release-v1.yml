@@ -26,6 +26,10 @@ on:
     #   templates/**          zensical_drift.py compares a caller's
     #                         .markdownlint.yml byte-for-byte against
     #                         templates/.markdownlint.yml at the pinned commit
+    #   requirements/ansible.lock
+    #                         super-linter.yml installs the Ansible tooling from
+    #                         it at the pinned commit (the other files in
+    #                         requirements/ only serve this repository)
     #
     # Documentation, tests and repository config are deliberately excluded:
     # moving the tag offers a Renovate bump to every caller repository, and a
@@ -35,6 +39,7 @@ on:
       - ".github/workflows/**"
       - "scripts/**"
       - "templates/**"
+      - "requirements/ansible.lock"
   workflow_dispatch:
 
 # Top-level: read-only by default.

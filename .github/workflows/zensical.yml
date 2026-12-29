@@ -83,15 +83,121 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
           cache: pip
-          cache-dependency-path: ${{ inputs.working-directory }}/requirements.txt
+          cache-dependency-path: |
+            ${{ inputs.working-directory }}/requirements.txt
+            ${{ inputs.working-directory }}/requirements.lock
 
+      # Keep this step the same in `build` and `link-check`.
       - name: Install zensical
+        id: docs
         working-directory: ${{ inputs.working-directory }}
-        run: pip install -r requirements.txt
+        # Install into a new virtual environment. The build runs `zensical` from
+        # there; PATH is for what the build itself calls. pip checks the hash of
+        # what it installs, so start from an empty set and not from the packages
+        # that the runner already has.
+        # With a requirements.lock next to requirements.txt, install exactly what
+        # the lock lists. The script installs nothing. `lock` accepts only
+        # `name==version` lines with hashes and writes them to the file that pip
+        # reads. `installed` fails when the installed set does not hold what
+        # requirements.txt asks for. Without a lock, install from requirements.txt.
+        shell: bash
+        run: |
+          venv="$RUNNER_TEMP/zensical"
+          python -I -m venv --clear "$venv"
+          bin="$venv/bin"
+          if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          if [ ! -f requirements.lock ]; then
+            "$bin/python" -I -m pip install -r requirements.txt
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
+          import os
+          import re
+          import sys
+          from importlib import metadata
+
+          from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+          from pip._vendor.packaging.utils import canonicalize_name
+
+          # A public version only: pip can read other text after `==` as a file name.
+          LOCKED = re.compile(
+              r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+              r"==([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc|\.post|\.dev)[0-9]+)*"
+              r"( *;[A-Za-z0-9 ._'\"=!<>~(),]+)?"
+              r"( +--hash=sha256:[0-9a-f]{64})+"
+          )
+
+
+          def stop(message):
+              sys.exit(f"::error::{message}")
+
+
+          def read(name):
+              """Return the lines without comments, continuation lines joined."""
+              with open(name, encoding="utf-8-sig") as file:
+                  lines = [re.sub(r"(^|\s)#.*", "", line) for line in file.read().splitlines()]
+              text = "\n".join(lines).replace("\\\n", " ")
+              return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+          checked = os.path.join(os.environ["RUNNER_TEMP"], "requirements.lock")
+          if sys.argv[1] == "lock":
+              locked = read("requirements.lock")
+              for line in locked:
+                  if not LOCKED.fullmatch(line):
+                      stop(f"requirements.lock: only name==version with sha256 hashes is accepted, not: {line}")
+              with open(checked, "w", encoding="ascii") as file:
+                  file.writelines(f"{line}\n" for line in locked)
+              sys.exit()
+
+          wanted = []
+          for line in read("requirements.txt"):
+              if "--hash" in line:
+                  stop(f"requirements.txt: hashes belong in requirements.lock. Remove them from this line: {line}")
+              try:
+                  item = None if re.search(r"(^|\s)-", line) else Requirement(line)
+              except InvalidRequirement:
+                  item = None
+              if item is None or item.url:
+                  stop(f"requirements.txt: cannot compare this line with requirements.lock: {line}")
+              if item.marker is None or item.marker.evaluate():
+                  wanted.append(item)
+
+          # The names that the lock holds for this platform. The environment also has pip.
+          locked = [Requirement(line.split(" --hash")[0]) for line in read(checked)]
+          names = {canonicalize_name(i.name) for i in locked if i.marker is None or i.marker.evaluate()}
+          seen = set()
+          for item in wanted:  # grows by what the extras of an item ask for
+              if canonicalize_name(item.name) not in names:
+                  stop(f"requirements.lock does not hold {item} for this platform. Rebuild it from requirements.txt.")
+              found = metadata.version(item.name)
+              if not item.specifier.contains(found, prereleases=True):
+                  stop(f"requirements.lock holds {item.name} {found}, not {item}. Rebuild it from requirements.txt.")
+              for need in map(Requirement, metadata.requires(item.name) or []):
+                  if str(need) not in seen and need.marker and any(
+                      need.marker.evaluate({"extra": extra}) for extra in item.extras
+                  ):
+                      seen.add(str(need))
+                      need.marker = None
+                      wanted.append(need)
+          PY
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}
-        run: zensical build${{ inputs.strict && ' --strict' || '' }}
+        env:
+          DOCS_BIN: ${{ steps.docs.outputs.bin }}
+        shell: bash
+        run: |
+          if [ ! -x "$DOCS_BIN/zensical" ]; then
+            echo "::error::zensical is not installed. Name it in requirements.txt, for this platform."
+            exit 1
+          fi
+          "$DOCS_BIN/zensical" build${{ inputs.strict && ' --strict' || '' }}
 
       - name: Upload artifact
         if: inputs.publish
@@ -117,15 +223,121 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
           cache: pip
-          cache-dependency-path: ${{ inputs.working-directory }}/requirements.txt
+          cache-dependency-path: |
+            ${{ inputs.working-directory }}/requirements.txt
+            ${{ inputs.working-directory }}/requirements.lock
 
+      # Keep this step the same in `build` and `link-check`.
       - name: Install zensical
+        id: docs
         working-directory: ${{ inputs.working-directory }}
-        run: pip install -r requirements.txt
+        # Install into a new virtual environment. The build runs `zensical` from
+        # there; PATH is for what the build itself calls. pip checks the hash of
+        # what it installs, so start from an empty set and not from the packages
+        # that the runner already has.
+        # With a requirements.lock next to requirements.txt, install exactly what
+        # the lock lists. The script installs nothing. `lock` accepts only
+        # `name==version` lines with hashes and writes them to the file that pip
+        # reads. `installed` fails when the installed set does not hold what
+        # requirements.txt asks for. Without a lock, install from requirements.txt.
+        shell: bash
+        run: |
+          venv="$RUNNER_TEMP/zensical"
+          python -I -m venv --clear "$venv"
+          bin="$venv/bin"
+          if [ -d "$venv/Scripts" ]; then bin="$venv/Scripts"; fi # Windows
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          if [ ! -f requirements.lock ]; then
+            "$bin/python" -I -m pip install -r requirements.txt
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/docs_lock.py" <<'PY'
+          import os
+          import re
+          import sys
+          from importlib import metadata
+
+          from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
+          from pip._vendor.packaging.utils import canonicalize_name
+
+          # A public version only: pip can read other text after `==` as a file name.
+          LOCKED = re.compile(
+              r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"
+              r"==([0-9]+!)?[0-9]+(\.[0-9]+)*((a|b|rc|\.post|\.dev)[0-9]+)*"
+              r"( *;[A-Za-z0-9 ._'\"=!<>~(),]+)?"
+              r"( +--hash=sha256:[0-9a-f]{64})+"
+          )
+
+
+          def stop(message):
+              sys.exit(f"::error::{message}")
+
+
+          def read(name):
+              """Return the lines without comments, continuation lines joined."""
+              with open(name, encoding="utf-8-sig") as file:
+                  lines = [re.sub(r"(^|\s)#.*", "", line) for line in file.read().splitlines()]
+              text = "\n".join(lines).replace("\\\n", " ")
+              return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+          checked = os.path.join(os.environ["RUNNER_TEMP"], "requirements.lock")
+          if sys.argv[1] == "lock":
+              locked = read("requirements.lock")
+              for line in locked:
+                  if not LOCKED.fullmatch(line):
+                      stop(f"requirements.lock: only name==version with sha256 hashes is accepted, not: {line}")
+              with open(checked, "w", encoding="ascii") as file:
+                  file.writelines(f"{line}\n" for line in locked)
+              sys.exit()
+
+          wanted = []
+          for line in read("requirements.txt"):
+              if "--hash" in line:
+                  stop(f"requirements.txt: hashes belong in requirements.lock. Remove them from this line: {line}")
+              try:
+                  item = None if re.search(r"(^|\s)-", line) else Requirement(line)
+              except InvalidRequirement:
+                  item = None
+              if item is None or item.url:
+                  stop(f"requirements.txt: cannot compare this line with requirements.lock: {line}")
+              if item.marker is None or item.marker.evaluate():
+                  wanted.append(item)
+
+          # The names that the lock holds for this platform. The environment also has pip.
+          locked = [Requirement(line.split(" --hash")[0]) for line in read(checked)]
+          names = {canonicalize_name(i.name) for i in locked if i.marker is None or i.marker.evaluate()}
+          seen = set()
+          for item in wanted:  # grows by what the extras of an item ask for
+              if canonicalize_name(item.name) not in names:
+                  stop(f"requirements.lock does not hold {item} for this platform. Rebuild it from requirements.txt.")
+              found = metadata.version(item.name)
+              if not item.specifier.contains(found, prereleases=True):
+                  stop(f"requirements.lock holds {item.name} {found}, not {item}. Rebuild it from requirements.txt.")
+              for need in map(Requirement, metadata.requires(item.name) or []):
+                  if str(need) not in seen and need.marker and any(
+                      need.marker.evaluate({"extra": extra}) for extra in item.extras
+                  ):
+                      seen.add(str(need))
+                      need.marker = None
+                      wanted.append(need)
+          PY
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" lock
+          "$bin/python" -I -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/requirements.lock"
+          "$bin/python" -I "$RUNNER_TEMP/docs_lock.py" installed
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}
-        run: zensical build${{ inputs.strict && ' --strict' || '' }}
+        env:
+          DOCS_BIN: ${{ steps.docs.outputs.bin }}
+        shell: bash
+        run: |
+          if [ ! -x "$DOCS_BIN/zensical" ]; then
+            echo "::error::zensical is not installed. Name it in requirements.txt, for this platform."
+            exit 1
+          fi
+          "$DOCS_BIN/zensical" build${{ inputs.strict && ' --strict' || '' }}
 
       - name: Restore lychee cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
