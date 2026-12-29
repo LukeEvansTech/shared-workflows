@@ -2,6 +2,17 @@
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: ["github>LukeEvansTech/renovate-config"],
   schedule: ["before 6am on monday"],
+  // requirements/*.lock: pip-compile updates a lock together with its .in file.
+  // The update command is the header of the lock, where options need `=`. The
+  // monthly maintenance refreshes the packages that no .in file names.
+  "pip-compile": {
+    managerFilePatterns: ["/^requirements/[^/]+\\.lock$/"],
+    lockFileMaintenance: {
+      enabled: true,
+      automerge: true,
+      schedule: ["* 0-5 1 * *"],
+    },
+  },
   packageRules: [
     {
       matchManagers: ["github-actions"],

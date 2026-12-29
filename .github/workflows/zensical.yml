@@ -83,11 +83,24 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
           cache: pip
-          cache-dependency-path: ${{ inputs.working-directory }}/requirements.txt
+          cache-dependency-path: |
+            ${{ inputs.working-directory }}/requirements.txt
+            ${{ inputs.working-directory }}/requirements.lock
 
       - name: Install zensical
         working-directory: ${{ inputs.working-directory }}
-        run: pip install -r requirements.txt
+        # With a requirements.lock next to requirements.txt, install exactly what
+        # the lock lists. The second pip call changes nothing: it fails when the
+        # lock does not hold what requirements.txt asks for. Without a lock,
+        # install from requirements.txt.
+        shell: bash
+        run: |
+          if [ -f requirements.lock ]; then
+            pip install --require-hashes --only-binary :all: -r requirements.lock
+            pip install --no-index -r requirements.txt
+          else
+            pip install -r requirements.txt
+          fi
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}
@@ -117,11 +130,24 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
           cache: pip
-          cache-dependency-path: ${{ inputs.working-directory }}/requirements.txt
+          cache-dependency-path: |
+            ${{ inputs.working-directory }}/requirements.txt
+            ${{ inputs.working-directory }}/requirements.lock
 
       - name: Install zensical
         working-directory: ${{ inputs.working-directory }}
-        run: pip install -r requirements.txt
+        # With a requirements.lock next to requirements.txt, install exactly what
+        # the lock lists. The second pip call changes nothing: it fails when the
+        # lock does not hold what requirements.txt asks for. Without a lock,
+        # install from requirements.txt.
+        shell: bash
+        run: |
+          if [ -f requirements.lock ]; then
+            pip install --require-hashes --only-binary :all: -r requirements.lock
+            pip install --no-index -r requirements.txt
+          else
+            pip install -r requirements.txt
+          fi
 
       - name: Build site
         working-directory: ${{ inputs.working-directory }}

@@ -115,6 +115,14 @@ jobs:
 > needs its own scale set. Org repos can share one org-level scale set via a
 > runner group.
 
+### Ansible collections
+
+When the caller has an `ansible/requirements.yml`, the lint job installs those collections so
+that ansible-lint can resolve them. The Ansible tooling for this comes from
+[`requirements/ansible.lock`](requirements/ansible.lock) in this repository, at the commit the
+caller pins. Callers need no lock of their own. A self-hosted runner needs version 2.334.0 or
+later, the first one with `job.workflow_sha`.
+
 ### Per-repo rule overrides
 
 Super-linter natively reads linter configs from the repository being linted. Drop files like `.markdownlint.json`, `.yamllint`, `.shellcheckrc` into `<repo>/.github/linters/`.
@@ -124,6 +132,41 @@ Super-linter natively reads linter configs from the repository being linted. Dro
 - Callers pin to `@v1` (major). Non-breaking changes propagate automatically.
 - Breaking changes ship as `@v2` and require explicit caller bumps.
 - The internal `super-linter/super-linter@v8` pin is bumped via Renovate (one PR per release here, no churn in caller repos).
+
+## zensical
+
+`zensical.yml` installs zensical from the `requirements.txt` in the working directory
+(`docs` by default). A caller can add a `requirements.lock` next to it. The build and link
+check jobs then install exactly what the lock lists, with hashes and wheels only, and fail
+when the lock does not hold the version that `requirements.txt` asks for. Callers without
+a lock keep the plain install.
+
+Create the lock from the repository root:
+
+```bash
+uv pip compile --universal --generate-hashes --python-version=3.14 --exclude-newer=P2D \
+  --output-file=docs/requirements.lock docs/requirements.txt
+```
+
+Set `--python-version` to the `python-version` input of the caller (3.14 by default). Keep the
+`=` in the options: Renovate repeats the command in the header of the lock and
+accepts no other form. To have Renovate update both files together, add this to the
+Renovate configuration of the caller:
+
+```json5
+"pip-compile": {
+  managerFilePatterns: ["/^docs/requirements\\.lock$/"],
+  lockFileMaintenance: { enabled: true },
+},
+packageRules: [
+  {
+    // pip-compile updates this file together with its lock.
+    matchManagers: ["pip_requirements"],
+    matchFileNames: ["docs/requirements.txt"],
+    enabled: false,
+  },
+],
+```
 
 ## renovate-review
 
@@ -272,8 +315,8 @@ rewrites caller pins to.
 
 [`.github/workflows/release-v1.yml`](.github/workflows/release-v1.yml) force-moves the
 annotated `v1` tag to the new `main` HEAD on every push that touches
-`.github/workflows/**`, `scripts/**` or `templates/**` — the paths a pinned caller
-executes or is compared against. Documentation, tests and repository configuration
+`.github/workflows/**`, `scripts/**`, `templates/**` or `requirements/ansible.lock` — the
+paths a pinned caller executes, installs from or is compared against. Documentation, tests and repository configuration
 deliberately do not move it: a tag move offers a Renovate bump to every calling
 repository, and a `README.md` edit changes nothing any of them run.
 
@@ -304,6 +347,18 @@ Nobody would pin one. Callers pin a commit SHA and Renovate tracks the major tag
 patch/minor series across five independently-evolving reusables would be a numbering
 decision with no consumer to serve. The annotated tag message records the previous SHA and
 the commits it moved over, so `git show v1` is the changelog.
+
+## Python locks
+
+Each `requirements/<name>.in` names what a workflow needs, and `requirements/<name>.lock`
+holds the full set with hashes for Python 3.14. `ansible` serves `super-linter.yml` in the
+callers. `test` serves the script tests here.
+
+Renovate updates both files together and refreshes the remaining packages once a month. The
+refresh and the minor and patch updates merge by themselves when the checks pass; major
+updates wait for a manual merge.
+`--exclude-newer=P2D` keeps releases younger than two days out of a lock. To rebuild a
+lock by hand, run the command in its header from the repository root.
 
 ## Design
 
