@@ -158,7 +158,7 @@ def test_pages_check_skipped_when_no_repo_arg():
     not has_authenticated_gh(), reason="needs an authenticated gh CLI (live API call)"
 )
 def test_pages_check_passes_on_known_workflow_repo():
-    """Live test against M365LabelSync which has build_type=workflow as of 2026-05-26."""
+    """Live test against the sensitivity label sync repository's Pages workflow."""
     result = subprocess.run(
         [
             "python3",
@@ -166,7 +166,7 @@ def test_pages_check_passes_on_known_workflow_repo():
             "--repo-root",
             str(FIXTURES / "good"),
             "--repo",
-            "LukeEvansTech/M365LabelSync",
+            "LukeEvansTech/purview-sensitivity-label-sync",
         ],
         capture_output=True,
         text=True,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run zensical drift check against all 18 repos and report a summary.
+"""Run the Zensical drift check against each docs repository and report a summary.
 
 Clones each into a temp dir, runs zensical_drift.py against it, collects results.
 """
@@ -16,22 +16,28 @@ REPOS_PUBLISHING = [
     "LukeEvansTech/entra-ca-templates",
     "LukeEvansTech/maester-copilot-tests",
     "LukeEvansTech/copilot-security-checker",
-    "LukeEvansTech/purview-content-explorer-helpers",
     "LukeEvansTech/purview-content-explorer-export",
     "LukeEvansTech/purview-dlp-export",
     "LukeEvansTech/defender-device-control-unmanaged",
-    "LukeEvansTech/M365LabelSync",
+    "LukeEvansTech/purview-sensitivity-label-sync",
     "LukeEvansTech/dotfiles",
 ]
 REPOS_BUILD_ONLY = [
     "LukeEvansTech/lgwebos",
     "LukeEvansTech/stwt-m365-consolidation",
     "LukeEvansTech/col-entra-id",
-    "LukeEvansTech/github-infrastructure",
+    "codelooks-com/terraform-github",
     "LukeEvansTech/network-ops",
-    "LukeEvansTech/terraform-dns",
 ]
 DRIFT = Path(__file__).parent / "zensical_drift.py"
+
+
+def is_build_only(repo: str) -> bool:
+    """Recognize GitHub's case-insensitive names and the pre-transfer redirect."""
+    name = repo.casefold()
+    if name == "lukeevanstech/github-infrastructure":
+        name = "codelooks-com/terraform-github"
+    return any(name == target.casefold() for target in REPOS_BUILD_ONLY)
 
 
 def audit(repo: str, allow_no_pages: bool) -> tuple[int, str]:

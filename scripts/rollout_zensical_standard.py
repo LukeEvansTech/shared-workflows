@@ -24,7 +24,7 @@ SHARED_WORKFLOWS_REPO = "LukeEvansTech/shared-workflows"
 # silently regressed 5 of 6 of them on 2026-06-07 (the publishing default ran
 # Configure Pages, which fails when Pages is disabled). resolve_publish_flags()
 # auto-applies the right defaults so an operator can't forget.
-from audit_zensical_standard import REPOS_BUILD_ONLY
+from audit_zensical_standard import is_build_only
 from jsonc_to_json import loads as load_config
 
 # Renovate config filenames: `.renovaterc.json5` is the house standard, with the
@@ -42,9 +42,9 @@ def resolve_publish_flags(
     allow-no-pages=true. An explicit --publish/--no-publish (publish_arg is not
     None) still wins. Unknown repos preserve the historical publish=true default.
     """
-    is_build_only = repo in REPOS_BUILD_ONLY
-    publish = (not is_build_only) if publish_arg is None else publish_arg
-    allow_no_pages = bool(allow_no_pages_arg) or is_build_only
+    build_only = is_build_only(repo)
+    publish = (not build_only) if publish_arg is None else publish_arg
+    allow_no_pages = bool(allow_no_pages_arg) or build_only
     return publish, allow_no_pages
 
 
@@ -347,11 +347,11 @@ def main() -> int:
     publish, allow_no_pages = resolve_publish_flags(
         args.repo, args.publish, args.allow_no_pages
     )
-    if args.repo in REPOS_BUILD_ONLY and args.publish is None:
+    if is_build_only(args.repo) and args.publish is None:
         print(
             f"note: {args.repo} is build-only -> publish=false, allow-no-pages=true (auto)"
         )
-    elif args.repo in REPOS_BUILD_ONLY and args.publish is True:
+    elif is_build_only(args.repo) and args.publish is True:
         print(
             f"WARNING: --publish forced on build-only repo {args.repo}; "
             "Configure Pages will fail unless Pages is enabled"
