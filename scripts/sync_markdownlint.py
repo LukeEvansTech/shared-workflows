@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Propagate templates/.markdownlint.yml to the Zensical docs repositories.
 
-Run after editing the canonical template. Idempotent.
+Run after editing the canonical template. Idempotent. Every repository is tried;
+the exit code is 1 when at least one could not be read or updated.
 """
 
 import base64
@@ -17,54 +18,52 @@ REPOS = REPOS_PUBLISHING + REPOS_BUILD_ONLY
 
 
 def gh(args):
-    return subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=30)
+    try:
+        return subprocess.run(
+            ["gh"] + args, capture_output=True, text=True, timeout=30, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", "gh timed out")
+
+
+def sync(repo: str, canonical_text: str) -> bool:
+    """Bring one repository in line; return False when that did not work."""
+    path = f"repos/{repo}/contents/.markdownlint.yml"
+    content = base64.b64encode(canonical_text.encode()).decode()
+    fields = ["-f", f"content={content}"]
+
+    r = gh(["api", path])
+    if r.returncode == 0:
+        data = json.loads(r.stdout)
+        if base64.b64decode(data["content"]).decode() == canonical_text:
+            print(f"{repo}: NO-CHANGE")
+            return True
+        fields += ["-f", "message=chore: sync canonical markdownlint config"]
+        fields += ["-f", f"sha={data['sha']}"]
+    elif "(HTTP 404)" in r.stderr:
+        fields += ["-f", "message=chore: add canonical markdownlint config"]
+    else:
+        # Only a 404 says that the file is absent. Do not write after any other error.
+        print(f"{repo}: FAIL — read: {r.stderr.strip()[:200]}", file=sys.stderr)
+        return False
+
+    r = gh(["api", "-X", "PUT", path, *fields])
+    if r.returncode != 0:
+        print(f"{repo}: FAIL — {r.stderr.strip()[:200]}", file=sys.stderr)
+        return False
+    print(f"{repo}: OK {json.loads(r.stdout)['commit']['sha'][:7]}")
+    return True
 
 
 def main() -> int:
     canonical_text = CANONICAL.read_text()
-    canonical_b64 = base64.b64encode(canonical_text.encode()).decode()
-    for repo in REPOS:
-        r = gh(["api", f"repos/{repo}/contents/.markdownlint.yml"])
-        if r.returncode == 0:
-            data = json.loads(r.stdout)
-            current = base64.b64decode(data["content"]).decode()
-            if current == canonical_text:
-                print(f"{repo}: NO-CHANGE")
-                continue
-            sha = data["sha"]
-            r = gh(
-                [
-                    "api",
-                    "-X",
-                    "PUT",
-                    f"repos/{repo}/contents/.markdownlint.yml",
-                    "-f",
-                    "message=chore: sync canonical markdownlint config",
-                    "-f",
-                    f"content={canonical_b64}",
-                    "-f",
-                    f"sha={sha}",
-                ]
-            )
-        else:
-            r = gh(
-                [
-                    "api",
-                    "-X",
-                    "PUT",
-                    f"repos/{repo}/contents/.markdownlint.yml",
-                    "-f",
-                    "message=chore: add canonical markdownlint config",
-                    "-f",
-                    f"content={canonical_b64}",
-                ]
-            )
-        if r.returncode == 0:
-            sha = json.loads(r.stdout)["commit"]["sha"][:7]
-            print(f"{repo}: OK {sha}")
-        else:
-            print(f"{repo}: FAIL — {r.stderr.strip()[:200]}", file=sys.stderr)
-    return 0
+    failed = [repo for repo in REPOS if not sync(repo, canonical_text)]
+    if failed:
+        print(
+            f"{len(failed)} of {len(REPOS)} not updated: {', '.join(failed)}",
+            file=sys.stderr,
+        )
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
