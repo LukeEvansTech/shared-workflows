@@ -20,7 +20,6 @@ REPOS_PUBLISHING = [
     "LukeEvansTech/purview-dlp-export",
     "LukeEvansTech/defender-device-control-unmanaged",
     "LukeEvansTech/purview-sensitivity-label-sync",
-    "LukeEvansTech/dotfiles",
 ]
 REPOS_BUILD_ONLY = [
     "LukeEvansTech/lgwebos",
