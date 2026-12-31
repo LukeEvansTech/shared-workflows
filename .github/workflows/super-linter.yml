@@ -631,6 +631,10 @@ jobs:
         id: check
         uses: super-linter/super-linter@9e863354e3ff62e0727d37183162c4a88873df41 # v8.6.0
         continue-on-error: ${{ inputs.soft-launch }}
+        with:
+          # The image's own ENTRYPOINT, stated because a Kubernetes-mode runner
+          # refuses a container action that names none. Keep it in step with the image.
+          entrypoint: /action/lib/linter.sh
         env:
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
           VALIDATE_ALL_CODEBASE: ${{ inputs.validate-all-codebase }}
