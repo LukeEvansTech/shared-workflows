@@ -46,13 +46,16 @@ jobs:
 
 The caller grants the three permissions shown above. The reusable grants
 `contents: read` to the lint job, including collection installation and plugin
-checks. A separate GitHub-hosted job has only `statuses: write` and
+checks. A separate reporting job has only `statuses: write` and
 `pull-requests: write`. It checks out no code, validates the saved table against
 the pinned linter names and publishes `--> Linted:` statuses and a summary.
 Diagnostics stay in the lint job. Fork and Dependabot PRs keep the job summary
 without posting. Soft launch reports individual errors and keeps collection
 and publication failures non-blocking. With soft launch off, missing or invalid
-tables fail reporting. The lint runner uses the existing Python setup step
+tables fail reporting. Reporting defaults to GitHub-hosted runners. Private
+repositories can set `self-host-report: true` to use the configured runner pool.
+Use a fresh worker for each job, with Python 3 and the GitHub CLI installed.
+The lint runner uses the existing Python setup step
 when it needs collections or has no `python3` command.
 
 For callers with `ansible/requirements.yml`, update the lint pin to this split
@@ -70,6 +73,7 @@ reporting fixtures.
 | `soft-launch`           | boolean | `true`                                            | When `true`, lint failures don't fail the workflow                                                                                                    |
 | `filter-regex-exclude`  | string  | (vendor/node_modules/.terraform/.venv/dist/build) | Paths to exclude                                                                                                                                      |
 | `runner`                | string  | `ubuntu-latest`                                   | Runner label to execute on. Set to an ARC runner scale set name to run self-hosted (free minutes on private repos)                                    |
+| `self-host-report`      | boolean | `false`                                           | Use the configured disposable runner pool for the separate reporting job in private repositories                                                      |
 | `timeout-minutes`       | number  | `30`                                              | Job timeout. Without one a hung job runs to GitHub's 360-minute default                                                                               |
 | `lint-merged-pushes`    | boolean | `false`                                           | Also lint the push a squash-merged PR makes to the default branch. Off by default: the PR already linted those files. Direct pushes are always linted |
 

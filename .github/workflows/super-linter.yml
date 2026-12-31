@@ -78,6 +78,12 @@ on:
           group, so the same label works estate-wide there.
         type: string
         default: ubuntu-latest
+      self-host-report:
+        description: >-
+          For private repositories, publish results in a separate job on the
+          configured runner pool. Use disposable runners with Python 3 and gh.
+        type: boolean
+        default: false
       timeout-minutes:
         description: >-
           Job timeout in minutes. The slowest observed lint was 11 minutes
@@ -784,7 +790,7 @@ jobs:
       && (!github.event.pull_request || (github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository
           && github.event.pull_request.user.login != 'dependabot[bot]'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && inputs.self-host-report && inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       statuses: write

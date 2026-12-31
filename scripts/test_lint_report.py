@@ -1,4 +1,4 @@
-"""Check the saved summary and the hosted reporter without a GitHub client."""
+"""Check the saved summary and the separate reporter without a GitHub client."""
 
 import json
 import os
@@ -117,7 +117,13 @@ def test_collection_caller_uses_split_jobs_before_review():
     assert "ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false" in lint
     assert "SAVE_SUPER_LINTER_SUMMARY: true" in lint
     assert "continue-on-error: ${{ inputs.soft-launch }}" in lint
-    assert "runs-on: ubuntu-latest" in report and "checkout" not in report
+    option = lint.split("self-host-report:\n")[1].split("timeout-minutes:")[0]
+    assert "type: boolean" in option and "default: false" in option
+    assert (
+        "runs-on: ${{ github.event.repository.private && inputs.self-host-report "
+        "&& inputs.runner || 'ubuntu-latest' }}" in report
+    )
+    assert "checkout" not in report
     assert "needs.lint.result == 'success'" in report
     assert "needs.lint.result == 'failure'" in report
     assert (
