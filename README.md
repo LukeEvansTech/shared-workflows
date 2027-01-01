@@ -242,7 +242,7 @@ missing or empty context file fails the review closed.
 | `context-file`               | string  | `.github/renovate-review-context.md`                     | Repository context spliced into the prompt                                    |
 | `light-model`                | string  | `claude-sonnet-5`                                        | Model for routine patch container bumps                                       |
 | `full-model`                 | string  | `claude-opus-5`                                          | Model for minor/major/high-blast-radius bumps                                 |
-| `max-turns`                  | number  | `60`                                                     | Turn ceiling for the reviewer                                                 |
+| `max-turns`                  | number  | `100`                                                    | Turn ceiling for the reviewer                                                 |
 | `ungated-labels`             | string  | `type/digest\|renovate/github-action`                    | Renovate labels that skip review entirely                                     |
 | `rerun-label`                | string  | `renovate-review/rerun`                                  | PR label that forces a fresh review, then is removed                          |
 | `runner`                     | string  | `ubuntu-latest`                                          | Runner label for analysis only                                                |
@@ -266,7 +266,8 @@ Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty r
    and `statuses: write`. It checks out no code. It validates the event head,
    the reserved comment, the pending status and the returned data. A fresh
    result updates that comment with the verdict, reviewed commit, up to 8,000
-   characters of fenced findings, and usage. Reuse requires the exact selected
+   characters of fenced findings, and usage. Longer findings are shortened and
+   say so. Reuse requires the exact selected
    comment to still be current. A forced run consumes the label only after
    publishing a fresh verdict.
 

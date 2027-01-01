@@ -18,6 +18,8 @@ RUN = r"[1-9][0-9]*:[1-9][0-9]*"
 RECORD = re.compile(
     rf"<!-- renovate-verdict:({RUN}) (safe|changes) ({SHA}) ({DIFF}|none) -->"
 )
+LIMIT = 8000
+SHORTENED = "\n\n[Shortened: this review was longer than the comment allows.]"
 LABELS = {"safe": "Safe to merge", "changes": "Changes required before merge"}
 # A fixed fence, with no fence delimiters, mentions or references in its text.
 PLAIN = str.maketrans({"`": "ˋ", "@": "＠", "#": "＃", "<": "＜", ">": "＞"})
@@ -50,23 +52,35 @@ def unique_object(pairs):
     return result
 
 
-def valid_text(text):
-    return (
-        0 < len(text) <= 8000
-        and bool(text.strip())
-        and all(c == "\n" or unicodedata.category(c)[0] != "C" for c in text)
+def printable(text):
+    return bool(text.strip()) and all(
+        c == "\n" or unicodedata.category(c)[0] != "C" for c in text
     )
+
+
+def valid_text(text):
+    return len(text) <= LIMIT and printable(text)
+
+
+def shorten(text):
+    """Cut long findings to the limit. Their length says nothing about the verdict."""
+    if len(text) <= LIMIT:
+        return text
+    return text[: LIMIT - len(SHORTENED)].rstrip() + SHORTENED
 
 
 def validate(raw, head):
     require(len(raw.encode()) <= 65536)
     data = json.loads(raw, object_pairs_hook=unique_object)
-    require(isinstance(data, dict) and set(data) == {"head", "verdict", "comment"})
+    require(isinstance(data, dict) and set(data) == {"verdict", "comment"})
     require(all(isinstance(value, str) for value in data.values()))
-    require(re.fullmatch(SHA, head) and data["head"] == head)
+    require(re.fullmatch(SHA, head))
     require(data["verdict"] in LABELS)
-    require(valid_text(data["comment"]))
-    return data
+    require(printable(data["comment"]))
+    comment = shorten(data["comment"].strip())
+    require(valid_text(comment))
+    # The commit comes from the event: a reviewer can miscopy a SHA.
+    return {"head": head, "verdict": data["verdict"], "comment": comment}
 
 
 def is_integer(value):

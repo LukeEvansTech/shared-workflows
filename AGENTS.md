@@ -56,7 +56,8 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
   event diff fingerprint, run reservation, selected comment and status checks together.
   Reuse only the current bot comment with a matching fingerprint, never a PR approval or
   the free text of the findings. Keep `pr-reviews` in sync with the comment format.
-- Analysis returns `head`, `verdict` (`safe` or `changes`) and `comment` as JSON. Validate
+- Analysis returns `verdict` (`safe` or `changes`) and `comment` as JSON. The publisher takes
+  the commit from the event and checks that it is still the PR head. Validate
   these fields and the bounded usage counters again on the publisher. A failed job,
   missing verdict, changed comment or failed comment update must block the check.
   Exercise these paths in `scripts/test_review_cache.py` and `scripts/test_review_status.py`.
