@@ -75,8 +75,9 @@ on:
         description: >-
           Turn ceiling for the reviewer. Reaching it may fail the action.
           An unsuccessful analysis blocks the check even if it returned data.
+          Finished reviews of large releases have needed up to 84 turns.
         type: number
-        default: 60
+        default: 100
       ungated-labels:
         description: >-
           Renovate labels that skip review entirely (low blast radius, already
@@ -747,7 +748,7 @@ jobs:
             --model ${{ steps.model_tier.outputs.model }}
             --max-turns ${{ inputs.max-turns }}
             --setting-sources user
-            --json-schema '{"type":"object","properties":{"head":{"type":"string"},"verdict":{"type":"string","enum":["safe","changes"]},"comment":{"type":"string"}},"required":["head","verdict","comment"],"additionalProperties":false}'
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["safe","changes"]},"comment":{"type":"string"}},"required":["verdict","comment"],"additionalProperties":false}'
             --disallowedTools "mcp__github_comment,mcp__github_inline_comment,mcp__github"
             --allowedTools "Read,Glob,Grep,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh issue view:*),Bash(gh release view:*),Bash(gh release list:*),Bash(gh repo view:*),Bash(${{ steps.lookup.outputs.cmd }}:*),WebFetch,WebSearch"
           prompt: |
@@ -785,8 +786,9 @@ jobs:
 
             ## Pre-check: earlier reviews and digest-only changes
 
-            Always return exactly one result with head set to the full HEAD above, verdict
-            set to safe or changes, and comment set to plain text of 1 to 8000 characters.
+            Always return exactly one result with verdict set to safe or changes, and comment
+            set to plain text. Aim for under 6000 characters and put the findings that need action
+            first, because anything past 8000 is cut off.
             The workflow supplies the verdict heading. Never include one in the comment.
 
             If FORCED RE-REVIEW above is `yes`, skip the rest of this pre-check: a person asked for a

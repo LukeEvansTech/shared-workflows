@@ -218,7 +218,7 @@ class StatusTests(unittest.TestCase):
         for command in ("gh api", "curl", "git ", "comment", "review:", "mcp__"):
             self.assertNotIn(command, tools)
         schema = json.loads(review.split("--json-schema '")[1].split("'")[0])
-        self.assertEqual(set(schema["required"]), {"head", "verdict", "comment"})
+        self.assertEqual(set(schema["required"]), {"verdict", "comment"})
         self.assertFalse(schema["additionalProperties"])
         self.assertIn("steps.claude.outputs.structured_output", review)
         self.assertIn("needs: [prepare, review]", publish)

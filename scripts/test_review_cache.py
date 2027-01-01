@@ -16,7 +16,7 @@ USAGE = json.dumps({"model": "model-1", "usage": [2, 10, 20, 15, 0, 2, 100]})
 
 
 def result(**fields):
-    return json.dumps({"verdict": "safe", "head": HEAD, "comment": "Notes", **fields})
+    return json.dumps({"verdict": "safe", "comment": "Notes", **fields})
 
 
 def comment(body, cid=7, author=rv.BOT):
@@ -24,7 +24,7 @@ def comment(body, cid=7, author=rv.BOT):
 
 
 def earlier(verdict="safe"):
-    data = rv.validate(result(head=OLD, verdict=verdict), OLD)
+    data = rv.validate(result(verdict=verdict), OLD)
     return rv.render(data, "10:1", KEY, rv.usage_table(USAGE))
 
 
@@ -45,13 +45,12 @@ class VerdictTests(unittest.TestCase):
             result(verdict="SAFE"),
             result(verdict="safe\n"),
             result(state="success"),
-            result(head=OLD),
-            result(head=HEAD + "\n"),
-            result(head=None),
+            result(head=HEAD),
             result(comment=123),
             result(comment=""),
             result(comment=" \n"),
-            result(comment="x" * 8001),
+            result(comment=" " * 8001),
+            result(comment="x" * 8000 + "\x00"),
             result(comment="a\x00b"),
             result(comment="a\rb"),
             result(comment="a\u202eb"),
@@ -60,9 +59,25 @@ class VerdictTests(unittest.TestCase):
             with self.subTest(raw=raw[:90]), self.assertRaises(ValueError):
                 rv.validate(raw, HEAD)
         with self.assertRaises(ValueError):
-            rv.validate(result(head="short"), "short")
+            rv.validate(result(), "short")
         text = "x" * 8000
-        self.assertEqual(rv.validate(result(comment=text), HEAD)["comment"], text)
+        data = rv.validate(result(comment=text), HEAD)
+        self.assertEqual(data, {"head": HEAD, "verdict": "safe", "comment": text})
+
+    def test_long_findings_are_shortened_and_stay_reusable(self):
+        for verdict in rv.LABELS:
+            for text in ("x" * 8001, "line\n" * 1700, "first" + "\n" * 9000 + "last"):
+                raw = result(comment=text, verdict=verdict)
+                data = rv.validate(raw, HEAD)
+                self.assertLessEqual(len(data["comment"]), 8000)
+                self.assertTrue(data["comment"].startswith(text[:5]))
+                self.assertTrue(data["comment"].endswith(rv.SHORTENED))
+                body = rv.render(data, "1:2", KEY, rv.usage_table(USAGE))
+                self.assertEqual(rv.cached(body, KEY), verdict)
+
+    def test_blank_padding_does_not_replace_findings(self):
+        data = rv.validate(result(comment=" " * 9000 + "Notes\n"), HEAD)
+        self.assertEqual(data["comment"], "Notes")
 
     def test_findings_are_literal_and_cannot_change_the_header(self):
         text = (
@@ -253,7 +268,7 @@ class CacheTests(unittest.TestCase):
             ("RESULT", "skipped"),
             ("RESULT", "cancelled"),
             ("VERDICT", ""),
-            ("VERDICT", result(head=OLD)),
+            ("VERDICT", result(verdict="unknown")),
             ("USAGE", ""),
             ("GITHUB_RUN_ATTEMPT", "3"),
             ("PENDING_ID", "18"),
