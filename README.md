@@ -246,6 +246,7 @@ missing or empty context file fails the review closed.
 | `ungated-labels`             | string  | `type/digest\|renovate/github-action`                    | Renovate labels that skip review entirely                                     |
 | `rerun-label`                | string  | `renovate-review/rerun`                                  | PR label that forces a fresh review, then is removed                          |
 | `runner`                     | string  | `ubuntu-latest`                                          | Runner label for analysis only                                                |
+| `self-host-verdict`          | boolean | `false`                                                  | In private repositories, run the two jobs around the analysis on `runner` too |
 | `timeout-minutes`            | number  | `30`                                                     | Analysis timeout in minutes                                                   |
 
 Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty regular expression — an empty one would match every PR title, so the job fails loudly rather than silently mis-tiering every bump.
@@ -262,7 +263,7 @@ Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty r
    `runner`. It gives the action the job's `contents: read` and
    `pull-requests: read` workflow token. It returns a JSON verdict and a small
    usage summary. The log shows the session summary.
-3. **Publish** uses a separate GitHub-hosted runner with `pull-requests: write`
+3. **Publish** uses a separate fresh runner with `pull-requests: write`
    and `statuses: write`. It checks out no code. It validates the event head,
    the reserved comment, the pending status and the returned data. A fresh
    result updates that comment with the verdict, reviewed commit, up to 8,000
@@ -271,8 +272,10 @@ Exactly one of `blast-regex` or `blast-from-renovaterc` must yield a non-empty r
    comment to still be current. A forced run consumes the label only after
    publishing a fresh verdict.
 
-Both hosted jobs use the validator from this reusable's pinned commit. They use
-hosted minutes even when analysis runs on a self-hosted runner. When updating
+Prepare and Publish use the validator from this reusable's pinned commit. They use
+hosted minutes even when analysis runs on a self-hosted runner. Private
+repositories can set `self-host-verdict: true` to run them on `runner`. That
+pool needs a fresh worker for each job, with Python 3 and the GitHub CLI. When updating
 the caller pin, `id-token: write` can be removed. Keep the concurrency group,
 required status, secret and three permissions in the example.
 

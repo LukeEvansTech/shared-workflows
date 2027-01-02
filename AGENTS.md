@@ -51,8 +51,9 @@ Gates Renovate auto-merge on a `claude/renovate-review` commit status.
 - **The context file is read from the PR's BASE commit**, not the checked-out head. It is part of the reviewer's instructions, so reading it from the head would let a PR rewrite the rules it is about to be judged by. Consequence: edits to a context file only take effect once merged.
 - Keep the jobs separate. Preparation opens the pending status and examines the base
   checkout. Analysis gets only read permissions and an explicit workflow token. Publication
-  uses a fresh hosted runner and checks out nothing. Only analysis takes the caller's runner.
-- **`scripts/review_verdict.py`** runs at `job.workflow_sha` in both hosted jobs. Keep the
+  uses a fresh runner and checks out nothing. The two other jobs stay on hosted runners unless a
+  private caller sets `self-host-verdict`.
+- **`scripts/review_verdict.py`** runs at `job.workflow_sha` in both of those jobs. Keep the
   event diff fingerprint, run reservation, selected comment and status checks together.
   Reuse only the current bot comment with a matching fingerprint, never a PR approval or
   the free text of the findings. Keep `pr-reviews` in sync with the comment format.

@@ -223,7 +223,14 @@ class StatusTests(unittest.TestCase):
         self.assertIn("steps.claude.outputs.structured_output", review)
         self.assertIn("needs: [prepare, review]", publish)
         self.assertIn("if: always()", publish)
-        self.assertIn("runs-on: ubuntu-latest", publish)
+        runs_on = (
+            "runs-on: ${{ github.event.repository.private && inputs.self-host-verdict "
+            "&& inputs.runner || 'ubuntu-latest' }}"
+        )
+        self.assertIn(runs_on, publish)
+        self.assertEqual(WORKFLOW.count(runs_on), 2)
+        option = WORKFLOW.split("self-host-verdict:\n")[1].split("timeout-minutes:")[0]
+        self.assertIn("default: false", option)
         self.assertIn("pull-requests: write\n      statuses: write", publish)
         self.assertIn("RESULT: ${{ needs.review.result }}", publish)
         self.assertIn("SHA: ${{ github.event.pull_request.head.sha }}", publish)
