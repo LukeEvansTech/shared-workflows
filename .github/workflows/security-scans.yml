@@ -44,7 +44,7 @@ on:
           with it the exit code that gates a private repository, covers every
           severity whatever trivy-severity says.
         type: boolean
-        default: false
+        default: true
       trivy-scanners:
         description: Trivy scanner classes
         type: string
@@ -134,12 +134,17 @@ jobs:
         run: |
           # Best-effort count for the job summary; the gate is the Checkov step's
           # own exit code, so a parse miss here ('?') never changes pass/fail.
-          count="$(jq '[.runs[].results[]] | length' checkov-results.sarif 2>/dev/null || echo '?')"
+          count="$(jq '[.runs[].results[] | select((.suppressions // []) == [])] | length' checkov-results.sarif 2>/dev/null || echo '?')"
+          # Rule and place only, first 100. Checkov also reports skipped checks, marked as
+          # suppressed. Other characters are replaced so a path cannot form a workflow command.
+          rows="$(jq -r '[.runs[].results[] | select((.suppressions // []) == []) | .ruleId as $id | .locations[].physicalLocation | "- \($id) \(.artifactLocation.uri):\(.region.startLine // 1)" | gsub("[^A-Za-z0-9 ._/:#@+=-]"; "?")] | unique[:100][]' checkov-results.sarif 2>/dev/null || true)"
           {
             echo "### Checkov — private-repo gate (no Code Scanning)"
             echo ""
-            echo "Findings: **${count}** — see the Checkov step log for detail."
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "Findings: **${count}**"
+            echo ""
+            echo "${rows}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   trivy:
     if: ${{ inputs.enable-trivy }}
@@ -219,8 +224,13 @@ jobs:
           # Best-effort count for the job summary; the gate is the Trivy step's
           # own exit code, so a parse miss here ('?') never changes pass/fail.
           count="$(jq '[.runs[].results[]] | length' trivy-results.sarif 2>/dev/null || echo '?')"
+          # Rule and place only, first 100: a finding's message can quote a matched secret.
+          # Other characters are replaced so a path cannot form a workflow command.
+          rows="$(jq -r '[.runs[].results[] | .ruleId as $id | .locations[].physicalLocation | "- \($id) \(.artifactLocation.uri):\(.region.startLine // 1)" | gsub("[^A-Za-z0-9 ._/:#@+=-]"; "?")] | unique[:100][]' trivy-results.sarif 2>/dev/null || true)"
           {
             echo "### Trivy — private-repo gate (no Code Scanning)"
             echo ""
-            echo "Findings (severity ${TRIVY_SEVERITY}): **${count}** — see the Trivy step log for detail."
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "Findings (severity ${TRIVY_SEVERITY}): **${count}**"
+            echo ""
+            echo "${rows}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
