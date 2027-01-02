@@ -38,6 +38,13 @@ on:
         description: Trivy severity filter
         type: string
         default: CRITICAL,HIGH,MEDIUM
+      trivy-limit-severities:
+        description: >-
+          Apply trivy-severity to the SARIF report as well. Off, the report, and
+          with it the exit code that gates a private repository, covers every
+          severity whatever trivy-severity says.
+        type: boolean
+        default: false
       trivy-scanners:
         description: Trivy scanner classes
         type: string
@@ -184,6 +191,7 @@ jobs:
           format: sarif
           output: trivy-results.sarif
           severity: ${{ inputs.trivy-severity }}
+          limit-severities-for-sarif: ${{ inputs.trivy-limit-severities }}
           scanners: ${{ inputs.trivy-scanners }}
           # `trivyignores` (one word, no dash) is the documented action input;
           # the action does NOT auto-discover .trivyignore.yaml. Empty = no-op.
