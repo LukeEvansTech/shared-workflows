@@ -101,7 +101,7 @@ on:
           Runner label for analysis only. Defaults to `ubuntu-latest`
           (GitHub-hosted), which consumes billable Actions minutes on private
           repos. Set an ARC runner label for self-hosted analysis. The two
-          other jobs always use GitHub-hosted runners.
+          other jobs use GitHub-hosted runners unless `self-host-verdict` is set.
 
           The scale set must already exist and its listener must be Running
           BEFORE a caller sets this — a job requesting a label no runner
@@ -109,6 +109,13 @@ on:
           rather than broken.
         type: string
         default: ubuntu-latest
+      self-host-verdict:
+        description: >-
+          For private repositories, also run the two jobs around the analysis on
+          the configured runner pool. They hold the write permissions, so use
+          disposable runners with Python 3 and gh.
+        type: boolean
+        default: false
       timeout-minutes:
         description: >-
           Analysis timeout. An interrupted review leaves the check pending
@@ -126,7 +133,7 @@ on:
 jobs:
   prepare:
     name: Classify and check for a prior verdict
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && inputs.self-host-verdict && inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1049,7 +1056,7 @@ jobs:
     needs: [prepare, review]
     # Missing data, including a failed dependency, must reach the status step.
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && inputs.self-host-verdict && inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       pull-requests: write

@@ -71,6 +71,13 @@ on:
           group, so the same label works estate-wide there.
         type: string
         default: ubuntu-latest
+      checkov-runner:
+        description: >-
+          Runner label for Checkov alone, a container action. Set it when
+          `runner` names a scale set that cannot start containers. Empty uses
+          `runner`.
+        type: string
+        default: ""
       timeout-minutes:
         description: >-
           Job timeout in minutes. Applies to each scan job.
@@ -88,7 +95,7 @@ jobs:
   checkov:
     if: ${{ inputs.enable-checkov }}
     name: Checkov (IaC Security)
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.checkov-runner || inputs.runner }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
@@ -104,6 +111,9 @@ jobs:
       - name: Run Checkov
         uses: bridgecrewio/checkov-action@9201a8e6eaa919e3444d7c4ca691896efde4f033 # v12.3101.0
         with:
+          # The image's own ENTRYPOINT, stated because a Kubernetes-mode runner
+          # refuses a container action that names none. Keep it in step with the image.
+          entrypoint: /entrypoint.sh
           directory: .
           framework: ${{ inputs.checkov-frameworks }}
           # Fleet-policy waivers (see the checkov-skip-check input). Empty = none.
