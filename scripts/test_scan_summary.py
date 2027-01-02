@@ -33,20 +33,49 @@ def summary(tmp_path, tool):
     return run.stdout
 
 
-@pytest.mark.parametrize("tool", ["Trivy", "Checkov"])
-def test_names_rule_and_place_but_never_the_message(tmp_path, tool):
-    place = {"artifactLocation": {"uri": "a/b.env"}, "region": {"startLine": 3}}
-    finding = {
-        "ruleId": "github-pat",
-        "message": {"text": "Match: matched-value"},
-        "locations": [{"physicalLocation": place}],
-    }
-    report = {"runs": [{"results": [finding]}]}
+def result(rule, *places, **extra):
+    spots = [
+        {
+            "physicalLocation": {
+                "artifactLocation": {"uri": uri},
+                "region": {"startLine": line},
+            }
+        }
+        for uri, line in places
+    ]
+    text = {"text": "Match: matched-value"}
+    return {"ruleId": rule, "message": text, "locations": spots, **extra}
+
+
+def write(tmp_path, tool, *results):
+    report = {"runs": [{"results": list(results)}]}
     (tmp_path / f"{tool.lower()}-results.sarif").write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize("tool", ["Trivy", "Checkov"])
+def test_names_rule_and_every_place_but_never_the_message(tmp_path, tool):
+    write(tmp_path, tool, result("github-pat", ("a/b.env", 3), ("c.env", 9)))
     text = summary(tmp_path, tool)
     assert "**1**" in text
     assert "- github-pat a/b.env:3" in text
+    assert "- github-pat c.env:9" in text
     assert "matched-value" not in text
+
+
+@pytest.mark.parametrize("tool", ["Trivy", "Checkov"])
+def test_report_text_cannot_form_a_workflow_command(tmp_path, tool):
+    write(tmp_path, tool, result("x\n::error::y", ("##[error]z", 1)))
+    text = summary(tmp_path, tool)
+    assert "- x?::error::y ##?error?z:1" in text
+    assert not any(line.startswith("::") for line in text.splitlines())
+
+
+def test_skipped_checkov_results_are_not_findings(tmp_path):
+    skipped = result("CKV_1", ("a.tf", 1), suppressions=[{"kind": "external"}])
+    write(tmp_path, "Checkov", skipped, result("CKV_2", ("a.tf", 2)))
+    text = summary(tmp_path, "Checkov")
+    assert "**1**" in text
+    assert "CKV_1" not in text
 
 
 @pytest.mark.parametrize("tool", ["Trivy", "Checkov"])

@@ -134,9 +134,10 @@ jobs:
         run: |
           # Best-effort count for the job summary; the gate is the Checkov step's
           # own exit code, so a parse miss here ('?') never changes pass/fail.
-          count="$(jq '[.runs[].results[]] | length' checkov-results.sarif 2>/dev/null || echo '?')"
-          # Rule and place only, first 100.
-          rows="$(jq -r '[.runs[].results[] | "- \(.ruleId) \(.locations[0].physicalLocation | "\(.artifactLocation.uri):\(.region.startLine // 1)")"] | unique[:100][]' checkov-results.sarif 2>/dev/null || true)"
+          count="$(jq '[.runs[].results[] | select((.suppressions // []) == [])] | length' checkov-results.sarif 2>/dev/null || echo '?')"
+          # Rule and place only, first 100. Checkov also reports skipped checks, marked as
+          # suppressed. Other characters are replaced so a path cannot form a workflow command.
+          rows="$(jq -r '[.runs[].results[] | select((.suppressions // []) == []) | .ruleId as $id | .locations[].physicalLocation | "- \($id) \(.artifactLocation.uri):\(.region.startLine // 1)" | gsub("[^A-Za-z0-9 ._/:#@+=-]"; "?")] | unique[:100][]' checkov-results.sarif 2>/dev/null || true)"
           {
             echo "### Checkov — private-repo gate (no Code Scanning)"
             echo ""
@@ -224,7 +225,8 @@ jobs:
           # own exit code, so a parse miss here ('?') never changes pass/fail.
           count="$(jq '[.runs[].results[]] | length' trivy-results.sarif 2>/dev/null || echo '?')"
           # Rule and place only, first 100: a finding's message can quote a matched secret.
-          rows="$(jq -r '[.runs[].results[] | "- \(.ruleId) \(.locations[0].physicalLocation | "\(.artifactLocation.uri):\(.region.startLine // 1)")"] | unique[:100][]' trivy-results.sarif 2>/dev/null || true)"
+          # Other characters are replaced so a path cannot form a workflow command.
+          rows="$(jq -r '[.runs[].results[] | .ruleId as $id | .locations[].physicalLocation | "- \($id) \(.artifactLocation.uri):\(.region.startLine // 1)" | gsub("[^A-Za-z0-9 ._/:#@+=-]"; "?")] | unique[:100][]' trivy-results.sarif 2>/dev/null || true)"
           {
             echo "### Trivy — private-repo gate (no Code Scanning)"
             echo ""
